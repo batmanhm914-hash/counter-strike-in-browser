@@ -91,8 +91,8 @@ export class Player {
     // --- wish direction (yaw frame)
     const f = this.getForward(_v), r = this.getRight(_v2);
     const wish = _wish.set(0, 0, 0);
-    if (inp.down('KeyW')) wish.add(f); if (inp.down('KeyS')) wish.sub(f);
-    if (inp.down('KeyD')) wish.add(r); if (inp.down('KeyA')) wish.sub(r);
+    if (inp.action('forward')) wish.add(f); if (inp.action('back')) wish.sub(f);
+    if (inp.action('right')) wish.add(r); if (inp.action('left')) wish.sub(r);
     if (state.player.defusing || state.player.planting || state.phase === 'over') wish.set(0, 0, 0);   // frozen while defusing / planting / after the round
     const hasWish = wish.lengthSq() > 0; if (hasWish) wish.normalize();
     const wishSpeed = this.maxSpeed;
@@ -109,7 +109,7 @@ export class Player {
         this.velocity.x *= ns; this.velocity.z *= ns;
       } else { this.velocity.x = 0; this.velocity.z = 0; }
       if (hasWish) this._accelerate(wish, wishSpeed, MOVE.ACCEL, dt);
-      if (inp.justPressed('Space') && !state.player.defusing && !state.player.planting && state.phase !== 'over') {
+      if (inp.actionJustPressed('jump') && !state.player.defusing && !state.player.planting && state.phase !== 'over') {
         this.velocity.y = PLAYER.JUMP_SPEED;
         this.grounded = false;
         bus.emit(Events.PLAYER_FOOTSTEP, { surface: this.surface, kind: 'jump', pos: this.position.clone() });
@@ -197,8 +197,8 @@ export class Player {
     const inp = this.input, cp = Math.cos(this.pitch);
     const f = _v.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp), r = this.getRight(_v2);
     const wish = _wish.set(0, 0, 0);
-    if (inp.down('KeyW')) wish.add(f); if (inp.down('KeyS')) wish.sub(f);
-    if (inp.down('KeyD')) wish.add(r); if (inp.down('KeyA')) wish.sub(r);
+    if (inp.action('forward')) wish.add(f); if (inp.action('back')) wish.sub(f);
+    if (inp.action('right')) wish.add(r); if (inp.action('left')) wish.sub(r);
     if (inp.action('flyUp')) wish.y += 1; if (inp.action('flyDown')) wish.y -= 1;
     if (wish.lengthSq() > 0) wish.normalize();
     const speed = 8 * (inp.action('flyFast') ? 3 : 1);

@@ -2,6 +2,7 @@ import { bus, Events } from '../core/EventBus.js';
 import { state } from '../core/GameState.js';
 import { WEAPONS, falloff, applyArmor } from './WeaponDefs.js';
 import { BRAND } from '../brand.js';
+import { multiplayer } from '../net/MultiplayerClient.js';
 
 export const PART_MULT = { head: 4.0, chest: 1.0, stomach: 1.25, arm: 1.0, leg: 0.75 };
 
@@ -14,11 +15,54 @@ export class Combat {
   constructor(game) {
     this.game = game;
     bus.on(Events.HIT, (e) => this.onHit(e));
+
+    // LOCAL_NETWORK_DAMAGE_V1
+    this.offNetworkDamage = multiplayer.on('player_damaged', msg => {
+      if (msg.id !== multiplayer.playerId) return;
+
+      const p = state.player;
+      if (!Number.isFinite(msg.hp)) return;
+
+      const previousHp = p.hp;
+      p.hp = Math.max(0, Math.min(100, msg.hp));
+      p.alive = msg.alive === true && p.hp > 0;
+
+      if (p.hp < previousHp) {
+        bus.emit(Events.PLAYER_DAMAGE, {
+          amount: Number(msg.damage) || previousHp - p.hp,
+          attacker: msg.attackerId || 'Enemy',
+          attackerName: 'Enemy',
+          weapon: msg.weapon || 'ak47',
+          part: msg.part || 'chest',
+          hp: p.hp
+        });
+      }
+
+      if (!p.alive && previousHp > 0) {
+        bus.emit(Events.PLAYER_DEATH, {
+          attacker: msg.attackerId || 'Enemy',
+          attackerName: 'Enemy',
+          weapon: msg.weapon || 'ak47',
+          headshot: msg.part === 'head'
+        });
+      }
+    });
   }
 
   onHit(e) {
     const h = e.hit; if (!h?.entity || !h.entity.alive) return;
     const ent = h.entity, part = h.part || 'chest';
+
+    // REMOTE_PLAYER_HIT_ROUTE_V1
+    if (ent.isRemotePlayer) {
+      ent.takeDamage({
+        weapon: e.weapon,
+        part,
+        kind: e.kind
+      });
+      return;
+    }
+
     let amount;
     if (e.melee) {
       const spec = e.def[e.kind];
@@ -40,6 +84,15 @@ export class Combat {
     const armored = p.armor > 0 && part !== 'leg';   // the player always has a helmet
     if (armored) { const r = applyArmor(amount, armorPen, p.armor); dmg = r.hp; p.armor = Math.max(0, p.armor - r.armorLoss); }
     p.hp = Math.max(0, p.hp - dmg);
+
+    // COMBAT_STATE_NETWORK_V1
+    if (multiplayer.connected && multiplayer.started) {
+      multiplayer.updatePlayerState({
+        hp: p.hp,
+        alive: p.alive,
+        weapon: p.weapon || 'ak47'
+      });
+    }
     // `attacker` may be a Bot (object) or a label ('C4'); HUD/round text always want the display name
     const attackerName = typeof attacker === 'string' ? attacker : (attacker?.name ?? BRAND.t);
     bus.emit(Events.PLAYER_DAMAGE, { amount: dmg, dir, attacker, attackerName, weapon, part, hp: p.hp });
@@ -52,6 +105,21 @@ export class Combat {
     // flinch: CS2 has almost no aim punch when armored; a small kick when the shot got through
     const k = armored ? 0.25 : 1;
     pl.viewPunch.y += (0.008 + Math.random() * 0.006) * k; pl.viewPunch.x += (Math.random() - 0.5) * 0.012 * k;
-    if (p.hp <= 0) { p.alive = false; bus.emit(Events.PLAYER_DEATH, { attacker, attackerName, weapon, headshot: part === 'head' }); }
+    if (p.hp <= 0) {
+      p.alive = false;
+
+      if (multiplayer.connected && multiplayer.started) {
+        multiplayer.updatePlayerState({
+          hp: 0,
+          alive: false,
+          weapon: p.weapon || 'ak47'
+        });
+      }
+
+      bus.emit(Events.PLAYER_DEATH, {
+        attacker, attackerName, weapon,
+        headshot: part === 'head'
+      });
+    }
   }
 }

@@ -107,6 +107,18 @@ class SunShaftsPass extends Pass {
     this._v = new THREE.Vector3();
   }
 
+  setQuality(options) {
+    this.options = options;
+    this.aoScale = options.aoScale;
+    this.shaftScale = options.shaftScale;
+    this.ao.enabled = options.aoEnabled !== false;
+    this.shafts.enabled = options.shaftsEnabled !== false;
+    this.bloom.enabled = options.bloomEnabled !== false;
+    this.ao.updateGtaoMaterial({ samples: options.aoSamples });
+    const size = this.renderer.getSize(new THREE.Vector2());
+    this.setSize(size.x, size.y);
+  }
+
   setSize(w, h) { this.rtA.setSize(w, h); this.rtB.setSize(w, h); this.maskMat.uniforms.uAspect.value = w / h; }
 
   /** Projects the sun; strength fades to 0 as it leaves the screen (with margin) or goes behind the camera. */
@@ -141,8 +153,19 @@ class SunShaftsPass extends Pass {
  *               <1% of pixels by >16/255, all on 1-px creases. shaftScale 0.5: mask + radial blur at half res (identical output).
  */
 const DEFAULTS = { aa: 'msaa', ao: 'normal', aoScale: 0.75, aoSamples: 10, shaftScale: 0.5 };
-function optionsFromUrl() {
-  const o = { ...DEFAULTS };
+
+export function postFxOptionsForQuality(quality = 'AUTO') {
+  const presets = {
+    LOW: { aa: 'none', ao: 'normal', aoScale: 0.45, aoSamples: 4, shaftScale: 0.25, aoEnabled: false, shaftsEnabled: false, bloomEnabled: false },
+    MEDIUM: { aa: 'msaa', ao: 'normal', aoScale: 0.6, aoSamples: 7, shaftScale: 0.35, aoEnabled: true, shaftsEnabled: true, bloomEnabled: false },
+    HIGH: { ...DEFAULTS, aoEnabled: true, shaftsEnabled: true, bloomEnabled: true },
+    AUTO: { ...DEFAULTS, aoEnabled: true, shaftsEnabled: true, bloomEnabled: true }
+  };
+  return optionsFromUrl(presets[quality] || presets.AUTO);
+}
+
+function optionsFromUrl(base = DEFAULTS) {
+  const o = { ...base };
   try {
     const q = new URLSearchParams(location.search);
     if (['msaa', 'smaa', 'none'].includes(q.get('aa'))) o.aa = q.get('aa');
@@ -195,14 +218,17 @@ export class PostFX {
     // tighter radius + higher scale: firm contact darkening at wall bases / under crates (baked-AO look), no wide grey halos
     this.ao.updateGtaoMaterial({ radius: 1.1, distanceExponent: 1.4, thickness: 1.3, scale: 3.0, samples: options.aoSamples, distanceFallOff: 1.0, screenSpaceRadius: false });
     this.ao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 16 });
+    this.ao.enabled = options.aoEnabled !== false;
     this.composer.addPass(this.ao);
     // sun shafts: mask + radial blur off the scene's sky alpha (no extra geometry pass); composited in the grade
     this.shaftScale = options.shaftScale;
     this.shafts = new SunShaftsPass(camera, new THREE.Vector3(...SUN.DIR), Math.floor(size.x * this.shaftScale), Math.floor(size.y * this.shaftScale));
+    this.shafts.enabled = options.shaftsEnabled !== false;
     this.composer.addPass(this.shafts);
     // HDR bloom (pre-tonemap, linear): threshold sits above lit plaster (~1.5-2.5) so only the sun glow / disc,
     // muzzle flashes and the C4 blast bleed — the sky glows near the sun, walls stay crisp
     this.bloom = new UnrealBloomPass(new THREE.Vector2(Math.floor(size.x / 2), Math.floor(size.y / 2)), 0.42, 0.55, 2.6);
+    this.bloom.enabled = options.bloomEnabled !== false;
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     if (options.aa === 'smaa') { this.smaa = new SMAAPass(); this.composer.addPass(this.smaa); }   // on the tone-mapped image, before the grade's sharpen/grain

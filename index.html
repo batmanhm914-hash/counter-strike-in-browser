@@ -22,13 +22,74 @@
     </svg>
   </div>
   <div id="overlay">
-    <button id="start">
-      <span class="map">Dust II <span>A site</span> · Counter-Terrorist · Defend A</span>
-      <span class="cta">CLICK TO PLAY</span>
-      <span class="hint">WASD move · Shift crouch · Ctrl walk · Space jump · 1/2/3 weapons · RMB aim · R reload · E defuse</span>
-    </button>
+    <button id="fullscreen" type="button">FULLSCREEN</button>
+    <section id="welcome-screen">
+      <div class="welcome-content">
+        <div class="welcome-bat">🦇</div>
+        <div class="welcome-studio">BATMANHM STUDIOS</div>
+        <h1>WELCOME, SOLDIER</h1>
+        <div class="welcome-line"></div>
+        <p class="welcome-subtitle">YOUR BATTLEFIELD IS WAITING</p>
+        <p class="welcome-credit">CREATED BY <strong>BatmanHM</strong> 🦇</p>
+      </div>
+    </section>
+
+    <div id="main-menu" hidden>
+      <div class="map">Dust II <span>A site</span> · Counter-Terrorist · Defend A</div>
+      <button id="start" type="button">
+        <span class="cta">PLAY WITH BOTS</span>
+        <span class="hint">Play offline against bots</span>
+      </button>
+      <button id="friends" type="button" disabled>PLAY WITH FRIENDS — COMING SOON</button>
+      <button id="settings" type="button">SETTINGS</button>
+    </div>
+
+    <section id="settings-panel" hidden style="display:none">
+      <h2>SETTINGS</h2>
+
+      <h3>PC CONTROLS</h3>
+      <label>Mouse sensitivity <input id="pc-sens" type="range" min="0.2" max="10" step="0.1" value="2"></label>
+      <h3>KEY BINDINGS</h3>
+      <div id="key-bindings"></div>
+      <button id="reset-key-bindings" type="button">RESET TO DEFAULTS</button>
+
+
+      <h3>GRAPHICS</h3>
+      <label>Graphics quality
+        <select id="graphics-quality">
+          <option value="AUTO">AUTO</option>
+          <option value="LOW">LOW</option>
+          <option value="MEDIUM">MEDIUM</option>
+          <option value="HIGH">HIGH</option>
+        </select>
+      </label>
+
+      <h3>MOBILE CONTROLS</h3>
+      <label>Camera sensitivity <input id="mobile-sens" type="range" min="0.5" max="8" step="0.1" value="3"></label>
+      <label>Button size <input id="mobile-size" type="range" min="40" max="100" step="2" value="58"></label>
+      <label>Button opacity <input id="mobile-opacity" type="range" min="20" max="100" step="5" value="70"></label>
+      <h3>TOUCH LAYOUT</h3>
+      <p style="font-size:12px;color:#bbb">Drag buttons to change their positions. Changes save automatically.</p>
+      <div id="touch-layout-preview">
+        <button data-control="tc-w">▲</button>
+        <button data-control="tc-a">◀</button>
+        <button data-control="tc-s">▼</button>
+        <button data-control="tc-d">▶</button>
+        <button data-control="tc-fire">FIRE</button>
+        <button data-control="tc-jump">JUMP</button>
+        <button data-control="tc-reload">R</button>
+        <button data-control="tc-crouch">C</button>
+        <button data-control="tc-aim">AIM</button>
+        <button data-control="tc-weapon">WEAPON</button>
+      </div>
+      <button id="reset-touch-layout" type="button">RESET LAYOUT</button>
+
+
+      <button id="settings-back" type="button">BACK</button>
+    </section>
     <p id="loading">loading map…</p>
   </div>
   <script type="module" src="/src/main.js"></script>
+<script type="module" src="/src/ui/MultiplayerMenu.js"></script>
 </body>
 </html>

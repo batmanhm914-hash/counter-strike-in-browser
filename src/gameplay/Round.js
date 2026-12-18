@@ -2,6 +2,7 @@ import { bus, Events } from '../core/EventBus.js';
 import { state, resetRound } from '../core/GameState.js';
 import { Cheats } from './Cheats.js';
 import { BRAND } from '../brand.js';
+import { multiplayer } from '../net/MultiplayerClient.js';
 
 const ROUND_TIME = 115;       // 1:55
 const FREEZE_TIME = 3;        // short freeze so the player can orient (bots are staggered anyway)
@@ -31,6 +32,41 @@ export class Round {
   constructor(game) {
     this.game = game;
     this.endT = 0;
+    // ROUND_CLOCK_SYNC_V1
+    this.networkRound = null;
+    this.networkClockOffset = 0;
+    this.networkRoundNumber = 0;
+    this._applyingNetworkRound = false;
+    // ROUND_RESTART_AUTHORITY_V1
+    multiplayer.on('round_sync', (msg) => {
+      const receivedAt = Date.now();
+      const incomingRound = Number(msg.roundNumber) || 0;
+      const isNewRound = incomingRound > this.networkRoundNumber;
+
+      this.networkClockOffset = Number(msg.serverTime) - receivedAt;
+      this.networkRound = msg;
+
+      // The host has already restarted locally. Other clients restart only
+      // after receiving the server's official round_sync.
+      if (isNewRound && this.networkRoundNumber > 0 &&
+          multiplayer.playerId !== multiplayer.hostId) {
+        this._applyingNetworkRound = true;
+        try {
+          this.restart();
+        } finally {
+          this._applyingNetworkRound = false;
+        }
+      }
+
+      this.networkRoundNumber = Math.max(this.networkRoundNumber, incomingRound);
+
+      state.roundTime = Math.max(0, (Number(msg.roundEndsAt) -
+        (receivedAt + this.networkClockOffset)) / 1000);
+      state.freezeTime = Math.max(0, (Number(msg.freezeUntil) -
+        (receivedAt + this.networkClockOffset)) / 1000);
+      state.phase = state.freezeTime > 0 ? 'freeze' : 'live';
+    });
+
     this.cheats = game.cheats = new Cheats(game, this);
     // side: URL pin > stored start side > CT; `nextSide` is what the next start() applies (alternation / cheats.side)
     const urlSide = Round.parseSide(new URLSearchParams(location.search).get('side'));
@@ -63,11 +99,21 @@ export class Round {
     state.roundTime = ROUND_TIME; state.freezeTime = FREEZE_TIME; state.phase = 'freeze';
     if (this.cheats.explore) { state.freezeTime = 0; state.phase = 'live'; }   // no freeze lock on movement
     this.endT = 0;
+    if (multiplayer.connected &&
+        multiplayer.playerId &&
+        multiplayer.hostId === multiplayer.playerId) {
+      multiplayer.send({ type: 'begin_round' });
+    }
     bus.emit(Events.ROUND_START, {});
   }
 
   /** Full restart: player, bots, bomb, dropped rifles. */
   restart() {
+    // ROUND_RESTART_AUTHORITY_V1
+    if (multiplayer.connected &&
+        multiplayer.playerId !== multiplayer.hostId &&
+        !this._applyingNetworkRound) return;
+
     const g = this.game;
     state.round++; this.lastAttacker = null;
     // next side: pinned by URL, else the one cheats.side() asked for, else swap (CS half-time in miniature: one round each)
@@ -114,19 +160,36 @@ export class Round {
       return;
     }
     if (state.phase === 'freeze') {
-      // the freeze clock only runs once the player is in (pointer locked) so the round doesn't start on the menu
-      if (g.input.locked || this.go) state.freezeTime -= dt;
+      if (multiplayer.connected && this.networkRound) {
+        const now = Date.now() + this.networkClockOffset;
+        state.freezeTime = Math.max(0, (Number(this.networkRound.freezeUntil) - now) / 1000);
+        state.roundTime = Math.max(0, (Number(this.networkRound.roundEndsAt) - now) / 1000);
+      } else {
+        // the freeze clock only runs once the player is in (pointer locked) so the round doesn't start on the menu
+        if (g.input.locked || this.go) state.freezeTime -= dt;
+      }
       if (state.freezeTime <= 0) { state.phase = 'live'; bus.emit(Events.SOUND, { id: 'round_live' }); }
       return;
     }
     if (state.phase === 'over') {
       this.endT += dt; state.endT = this.endT;
-      if (this.endT >= END_HOLD && !this.noAutoRestart) this.restart();   // mp_round_restart_delay
+      if (this.endT >= END_HOLD && !this.noAutoRestart) {
+        if (!multiplayer.connected ||
+            multiplayer.playerId === multiplayer.hostId) {
+          this.restart();
+        }
+        // Non-host clients wait for the host's round_sync.
+      }
       return;
     }
     const botsDead = state.bots.length && g.bots.alive.length === 0;
     if (state.phase === 'live') {
-      state.roundTime = Math.max(0, state.roundTime - dt);
+      if (multiplayer.connected && this.networkRound) {
+        const now = Date.now() + this.networkClockOffset;
+        state.roundTime = Math.max(0, (Number(this.networkRound.roundEndsAt) - now) / 1000);
+      } else {
+        state.roundTime = Math.max(0, state.roundTime - dt);
+      }
       if (state.roundTime <= 0) { this._end('CT', 'Time ran out'); return; }
       if (botsDead) { this._end(state.side === 't' ? 'T' : 'CT', state.side === 't' ? BRAND.ctEliminated : BRAND.tEliminated); return; }
     }

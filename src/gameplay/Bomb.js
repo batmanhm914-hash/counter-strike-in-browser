@@ -121,7 +121,7 @@ export class Bomb {
     const g = this.game, p = g.player, inp = g.input;
     const can = state.player.hasBomb && state.player.alive && inp.enabled && state.phase === 'live' && this.inPlantZone(p.position);
     state.bomb.canPlant = can;
-    const want = can && inp.down('KeyE');
+    const want = can && inp.action('interact');
     if (want && !this.planting) { this.planting = true; this.plantT = 0; bus.emit(Events.BOMB_PLANT_START, { player: true, pos: p.position.clone() }); bus.emit(Events.SOUND, { id: 'c4_plant', pos: p.position.clone() }); }
     else if (!want && this.planting) { this.planting = false; this.plantT = 0; }
     if (this.planting) {
@@ -160,7 +160,7 @@ export class Bomb {
       can = hdist < 1.7 && look.dot(to) > 0.45 && Math.abs(p.position.y - this.position.y) < 1.3;
     }
     state.bomb.canDefuse = can;
-    const want = can && inp.down('KeyE');
+    const want = can && inp.action('interact');
     if (want && !this.defusing) { this.defusing = true; this.defuseT = 0; bus.emit(Events.BOMB_DEFUSE_START, { kit: true }); bus.emit(Events.SOUND, { id: 'c4_defuse_start', pos: this.position.clone() }); }
     else if (!want && this.defusing) { this.defusing = false; this.defuseT = 0; bus.emit(Events.BOMB_DEFUSE_STOP, {}); }
     if (this.defusing) {

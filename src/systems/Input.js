@@ -85,9 +85,13 @@ export class Input {
   justPressed(code) { return this.pressed.has(code); }
   /** Is any key bound to this action (see Input.BINDS) held? Consumers read actions, not key codes, so a rebind is one edit here. */
   action(name) {
-    const codes = Input.BINDS[name];
-    for (let i = 0; i < codes.length; i++) if (this.keys.has(codes[i])) return true;
-    return false;
+    const codes = Input.BINDS[name] || [];
+    return codes.some(code => this.keys.has(code));
+  }
+
+  actionJustPressed(name) {
+    const codes = Input.BINDS[name] || [];
+    return codes.some(code => this.pressed.has(code));
   }
   mouse(b) { return this.mouseDown.has(b); }
   mouseJustPressed(b) { return this.mousePressed.has(b); }
@@ -107,14 +111,28 @@ Input.SENS_KEY = 'cs2.sens';
  * Shift = crouch and Ctrl = slow walk (the reverse of the CS2 default), both left and right variants. Noclip fly keeps
  * Space / Ctrl = up / down and Shift = 3x speed (Player._fly ignores the stance, so crouch never fights it).
  */
-Input.BINDS = Object.freeze({
-  crouch: ['ShiftLeft', 'ShiftRight', 'KeyC'],
-  walk: ['ControlLeft', 'ControlRight'],
-  flyUp: ['Space'],
-  flyDown: ['ControlLeft', 'ControlRight'],
-  flyFast: ['ShiftLeft', 'ShiftRight'],
-});
-/** Every key the game reads (movement + the raw codes Weapons / Bomb check); their browser defaults are suppressed while locked. */
+Input.DEFAULT_BINDS = {
+  forward: ['KeyW'], back: ['KeyS'],
+  left: ['KeyA'], right: ['KeyD'],
+  jump: ['Space'], crouch: ['ShiftLeft'],
+  walk: ['ControlLeft'],
+  weapon1: ['Digit1'], weapon2: ['Digit2'],
+  weapon3: ['Digit3'], lastWeapon: ['KeyQ'],
+  reload: ['KeyR'], interact: ['KeyE'],
+  flyUp: ['Space'], flyDown: ['ControlLeft'],
+  flyFast: ['ShiftLeft']
+};
+
+Input.BINDS = JSON.parse(JSON.stringify(Input.DEFAULT_BINDS));
+
+try {
+  const saved = JSON.parse(localStorage.getItem('cs2.keybinds') || '{}');
+  for (const [name, codes] of Object.entries(saved)) {
+    if (Input.DEFAULT_BINDS[name] && Array.isArray(codes) && codes.length)
+      Input.BINDS[name] = codes;
+  }
+} catch {}
+
 Input.GAME_KEYS = new Set([
   'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space', 'Tab', 'KeyC', 'KeyE', 'KeyR', 'KeyQ', 'Digit1', 'Digit2', 'Digit3',
   ...Object.values(Input.BINDS).flat(),

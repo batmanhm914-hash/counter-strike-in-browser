@@ -20,26 +20,32 @@ import { Impacts } from '../fx/Impacts.js';
 import { Combat } from '../gameplay/Combat.js';
 import { Spotter } from '../gameplay/Spotter.js';
 import { BotManager } from '../ai/BotManager.js';
-import { PostFX } from '../fx/PostFX.js';
+import { PostFX, postFxOptionsForQuality } from '../fx/PostFX.js';
 import { Bomb } from '../gameplay/Bomb.js';
 import { Round } from '../gameplay/Round.js';
 import { state } from './GameState.js';
 import { HUD } from '../ui/HUD.js';
 import { Audio } from '../systems/Audio.js';
 import { Sfx } from '../systems/Sfx.js';
+import { multiplayer } from '../net/MultiplayerClient.js';
+import { RemotePlayers } from '../net/RemotePlayers.js';
 
 export class Game {
-  constructor(canvas) {
+  constructor(canvas, graphicsQuality = 'AUTO') {
     this.canvas = canvas;
+    this.graphicsQuality = ['AUTO', 'LOW', 'MEDIUM', 'HIGH'].includes(graphicsQuality)
+      ? graphicsQuality : 'AUTO';
+    const qualityScales = { LOW: 1.0, MEDIUM: 1.15, HIGH: RENDER.MAX_PIXEL_RATIO };
+    const manualScale = qualityScales[this.graphicsQuality] ?? null;
     this.bus = bus; this.Events = Events; this.state = state;   // same instances for debug/test scripts
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
     // adaptive render scale (independent of DPR): 1.25 to start, 1.0..1.5 by GPU frame time (see RenderScale); ?scale= pins it
-    this.scale = new RenderScale(this.renderer, { min: RENDER.MIN_PIXEL_RATIO, max: RENDER.MAX_PIXEL_RATIO, start: RENDER.START_PIXEL_RATIO, override: RenderScale.fromUrl(), onChange: () => this._resize() });
+    this.scale = new RenderScale(this.renderer, { min: RENDER.MIN_PIXEL_RATIO, max: RENDER.MAX_PIXEL_RATIO, start: RENDER.START_PIXEL_RATIO, override: RenderScale.fromUrl() ?? manualScale, onChange: () => this._resize() });
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = RENDER.EXPOSURE;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = this.graphicsQuality !== 'LOW';
     this.renderer.shadowMap.type = THREE.PCFShadowMap;   // PCFSoftShadowMap is deprecated and falls back to this anyway
     // three r185's PCF rotates its taps per screen pixel (a TAA-style noise we cannot average out): every penumbra and every
     // grazing-lit wall shimmered while moving. Fixed disk + receiver-plane bias instead; must precede the first material compile.
@@ -55,9 +61,28 @@ export class Game {
 
     this.timer = new THREE.Timer();
     this.time = 0;
+    this._networkTick = 0;
     this.stats = { frames: 0, t0: performance.now(), fps: 0 };
 
     addEventListener('resize', () => this._resize());
+  }
+
+
+  setGraphicsQuality(quality) {
+    const valid = ['AUTO', 'LOW', 'MEDIUM', 'HIGH'].includes(quality)
+      ? quality : 'AUTO';
+
+    if (this.graphicsQuality === valid) return;
+
+    this.graphicsQuality = valid;
+    const scales = { LOW: 1.0, MEDIUM: 1.15, HIGH: RENDER.MAX_PIXEL_RATIO };
+    const fixed = scales[valid] ?? null;
+
+    this.scale.override = RenderScale.fromUrl() ?? fixed;
+    this.scale._apply(this.scale.override ?? RENDER.START_PIXEL_RATIO);
+    this.renderer.shadowMap.enabled = valid !== 'LOW';
+    this.renderer.shadowMap.needsUpdate = true;
+    this.post?.setQuality(postFxOptionsForQuality(valid));
   }
 
   _vfov() {
@@ -94,6 +119,7 @@ export class Game {
     this.combat = new Combat(this);
     this.bomb = await new Bomb(this).load();
     this.bots = await new BotManager(this).load();
+    this.remotePlayers = new RemotePlayers(this);
     this.spotter = new Spotter(this);                        // player-side "enemy spotted" perception (radio lines via Sfx)
     this.round = new Round(this);
     this.hud = new HUD(this);
@@ -108,7 +134,7 @@ export class Game {
     this.fly = new FlyCamera(this.camera, this.canvas);
     this.mode = 'play';
     assignDepthMaterials(this.scene);                        // stable per-caster shadow depth materials (see ShadowDepth.js); bots re-run it per spawn
-    this.post = new PostFX(this.renderer, this.scene, this.camera);
+    this.post = new PostFX(this.renderer, this.scene, this.camera, postFxOptionsForQuality(this.graphicsQuality));
     await texUpload;
     await this._warmShaders();
 
@@ -228,6 +254,28 @@ export class Game {
       this.input.enabled = this.input.locked;
       this.input.sensitivity = this.input.baseSensitivity * this.weapons.sensScale;   // base = ?sens / stored / cheats.sens(); Weapons scales it while scoped
       this.player.update(dt);
+
+      // Network updates are optional; offline play never depends on a socket.
+      if (multiplayer.connected && multiplayer.roomCode && this.player.enabled) {
+        this._networkTick += dt;
+
+        if (this._networkTick >= 0.05) {
+          this._networkTick = 0;
+          const p = this.player.position;
+
+          multiplayer.send({
+            type: 'position',
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            yaw: this.player.yaw,
+            pitch: this.player.pitch
+          });
+        }
+      } else {
+        this._networkTick = 0;
+      }
+
       this.weapons.update(dt);
       // scope FOV (snappy like CS2) + overlay; the ADS blend is already eased by Weapons, so it is applied as is (keeps the
       // viewmodel pose and the camera in lock-step). A FOV change only rebuilds the projection matrix: no shader recompile.
@@ -238,7 +286,8 @@ export class Game {
     this.input.endFrame();
     this.round.update(dt);
     if (this.mode === 'play' || this.botsInFly) this.bots.update(dt);
-    else this.bots.updateDropped(dt);                          // fly cam freezes the AI, not a rifle that is still falling
+    else this.bots.updateDropped(dt);
+    this.remotePlayers?.update(dt);                          // fly cam freezes the AI, not a rifle that is still falling
     if (this.mode === 'play') this.spotter.update(dt);
     this.bomb.update(dt);
     this.hud.update(dt);

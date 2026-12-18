@@ -118,10 +118,10 @@ export class Weapons {
     this.vm.hidden = false;
 
     // weapon selection
-    if (inp.justPressed('Digit1')) this.switchTo('ak47');
-    if (inp.justPressed('Digit2')) this.switchTo('awp');
-    if (inp.justPressed('Digit3')) this.switchTo('knife');
-    if (inp.justPressed('KeyQ')) this.switchTo(this.last);
+    if (inp.actionJustPressed('weapon1')) this.switchTo('ak47');
+    if (inp.actionJustPressed('weapon2')) this.switchTo('awp');
+    if (inp.actionJustPressed('weapon3')) this.switchTo('knife');
+    if (inp.actionJustPressed('lastWeapon')) this.switchTo(this.last);
     if (inp.wheel) { const order = ['ak47', 'awp', 'knife']; const i = order.indexOf(this.current); this.switchTo(order[(i + (inp.wheel > 0 ? 1 : 2)) % 3]); }
 
     // timers
@@ -166,7 +166,7 @@ export class Weapons {
         else if (inp.mouseJustPressed(2)) this._melee('secondary');
       } else {
         const a = this.ammo;
-        if (inp.justPressed('KeyR') && a.mag < def.mag && a.reserve > 0) this._reload();
+        if (inp.actionJustPressed('reload') && a.mag < def.mag && a.reserve > 0) this._reload();
         else if (def.scoped && inp.mouseJustPressed(2)) { this.scope = (this.scope + 1) % 3; bus.emit(Events.SOUND, { id: 'zoom', pos: null }); }
         const wantFire = def.auto ? inp.mouse(0) : inp.mouseJustPressed(0);
         if (wantFire && this.cooldown <= 0) {
