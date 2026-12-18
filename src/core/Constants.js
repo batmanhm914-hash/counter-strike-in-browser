@@ -4,7 +4,7 @@ export const BASE_URL = import.meta.env.BASE_URL;
 export const asset = (path) => BASE_URL + path.replace(/^\/+/, '');
 
 export const ASSETS = {
-  MAP: asset('models/dust2_a.webp.glb'),
+  MAP: asset('models/dust2_optimized_v2.glb'),
 };
 
 export const RENDER = {
