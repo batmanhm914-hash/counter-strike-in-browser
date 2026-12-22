@@ -35,7 +35,7 @@ game.init((p) => { loading.textContent = `loading map… ${Math.round(p * 100)}%
   try { initKeyBindings(); }
   catch (error) { console.error('Key Bindings error:', error); }
   startBtn.disabled = false;
-}).catch((e) => { loading.textContent = 'failed: ' + e.message; console.error(e); });
+}).catch((e) => { loading.style.whiteSpace = 'pre-wrap'; loading.style.fontSize = '11px'; loading.textContent = 'FAILED:\n' + (e.stack || e.message); console.error('GAME INIT ERROR:', e); });
 
 /**
  * Raw mouse input: unadjustedMovement skips the OS pointer acceleration/ballistics (CS "raw input"). Chromium returns a
@@ -67,7 +67,7 @@ function lockPointer() {
  */
 const NO_LOCK = navigator.webdriver === true || new URLSearchParams(location.search).get('nolock') === '1';
 function enterGame() {
-  const onlineSide = multiplayer.connected && multiplayer.roomCode && multiplayer.team
+  const onlineSide = multiplayer.roomCode && multiplayer.team
     ? multiplayer.team.toLowerCase() : null;
 
   if ((onlineSide === 't' || onlineSide === 'ct') &&

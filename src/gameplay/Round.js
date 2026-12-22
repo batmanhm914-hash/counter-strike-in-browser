@@ -37,7 +37,8 @@ export class Round {
     this.networkClockOffset = 0;
     this.networkRoundNumber = 0;
     this._applyingNetworkRound = false;
-    // ROUND_RESTART_AUTHORITY_V1
+    // ONLINE ROUNDS: the server owns the schedule (freeze -> live -> result -> next round), the clock, the winner and the score.
+    // Every client (the host included) restarts on each new roundNumber; a round ends only through the server's round_end.
     multiplayer.on('round_sync', (msg) => {
       const receivedAt = Date.now();
       const incomingRound = Number(msg.roundNumber) || 0;
@@ -45,11 +46,10 @@ export class Round {
 
       this.networkClockOffset = Number(msg.serverTime) - receivedAt;
       this.networkRound = msg;
+      if (msg.score) this._applyScore(msg.score);
 
-      // The host has already restarted locally. Other clients restart only
-      // after receiving the server's official round_sync.
-      if (isNewRound && this.networkRoundNumber > 0 &&
-          multiplayer.playerId !== multiplayer.hostId) {
+      // Round 1 was already set up locally when the match was entered; later rounds are a full restart on every client.
+      if (isNewRound && this.networkRoundNumber > 0) {
         this._applyingNetworkRound = true;
         try {
           this.restart();
@@ -60,11 +60,26 @@ export class Round {
 
       this.networkRoundNumber = Math.max(this.networkRoundNumber, incomingRound);
 
+      state.player.hasBomb = this._isBombCarrier();       // the server picks one living T per round
+
       state.roundTime = Math.max(0, (Number(msg.roundEndsAt) -
         (receivedAt + this.networkClockOffset)) / 1000);
       state.freezeTime = Math.max(0, (Number(msg.freezeUntil) -
         (receivedAt + this.networkClockOffset)) / 1000);
       state.phase = state.freezeTime > 0 ? 'freeze' : 'live';
+    });
+
+    multiplayer.on('round_end', (msg) => {
+      if (!this.online) return;
+      this._end(msg.winner, msg.reason || '');           // result banner, MVP line, sounds ...
+      if (msg.score) this._applyScore(msg.score);         // ... but the score is the server's, not a local count
+    });
+
+    multiplayer.on('match_end', (msg) => {
+      this.matchOver = msg; this.noAutoRestart = true;      // no local restart while the page waits to reload
+      state.winReason = `${msg.winner === 'CT' ? 'Counter-Terrorists' : 'Terrorists'} win the match ${msg.score?.ct ?? 0}-${msg.score?.t ?? 0}`;
+      state.phase = 'over'; state.winner = msg.winner;
+      setTimeout(() => location.reload(), 9000);          // back to the lobby with a clean game state
     });
 
     this.cheats = game.cheats = new Cheats(game, this);
@@ -74,6 +89,7 @@ export class Round {
     let stored = null; try { stored = Round.parseSide(localStorage.getItem(Round.SIDE_KEY)); } catch { /* storage blocked */ }
     this.nextSide = urlSide || stored || 'ct';
     bus.on(Events.PLAYER_DEATH, (e) => {
+      if (this.online) { game.player.deathLook = null; return; }     // online: the server counts who is alive and ends the round
       if (this.cheats.god) { state.player.alive = true; state.player.hp = 100; return; }
       const k = game.bots?.bots.find((b) => b === e.attacker || b.name === e.attackerName);
       game.player.deathLook = k ? k.position : (e.weapon === 'c4' ? game.bomb?.position : null);
@@ -86,8 +102,8 @@ export class Round {
       if (state.player.hasBomb) { game.bomb.drop(game.player.position); }
       this._end('T', BRAND.ctEliminated);
     });
-    bus.on(Events.BOMB_DEFUSED, () => this._end('CT', 'Bomb defused'));
-    bus.on(Events.BOMB_EXPLODED, () => this._end('T', 'Target bombed'));
+    bus.on(Events.BOMB_DEFUSED, () => { if (!this.online) this._end('CT', 'Bomb defused'); });
+    bus.on(Events.BOMB_EXPLODED, () => { if (!this.online) this._end('T', 'Target bombed'); });
     this.botKills = {};
     bus.on(Events.PLAYER_DAMAGE, (e) => { if (e.attackerName && e.weapon !== 'c4') this.lastAttacker = e.attackerName; });
   }
@@ -99,25 +115,19 @@ export class Round {
     state.roundTime = ROUND_TIME; state.freezeTime = FREEZE_TIME; state.phase = 'freeze';
     if (this.cheats.explore) { state.freezeTime = 0; state.phase = 'live'; }   // no freeze lock on movement
     this.endT = 0;
-    if (multiplayer.connected &&
-        multiplayer.playerId &&
-        multiplayer.hostId === multiplayer.playerId) {
-      multiplayer.send({ type: 'begin_round' });
-    }
+    if (this.online) state.player.hasBomb = this._isBombCarrier();
     bus.emit(Events.ROUND_START, {});
   }
 
   /** Full restart: player, bots, bomb, dropped rifles. */
   restart() {
-    // ROUND_RESTART_AUTHORITY_V1
-    if (multiplayer.connected &&
-        multiplayer.playerId !== multiplayer.hostId &&
-        !this._applyingNetworkRound) return;
+    if (this.online && !this._applyingNetworkRound) return;   // online: restarts come from the server's round_sync only
 
     const g = this.game;
     state.round++; this.lastAttacker = null;
     // next side: pinned by URL, else the one cheats.side() asked for, else swap (CS half-time in miniature: one round each)
-    this.nextSide = this.pinnedSide || this.forcedSide || (state.side === 'ct' ? 't' : 'ct'); this.forcedSide = null;
+    const onlineSide = this.online ? Round.parseSide(multiplayer.team) : null;      // online: always the team the server gave us (never swap)
+    this.nextSide = onlineSide || this.pinnedSide || this.forcedSide || (state.side === 'ct' ? 't' : 'ct'); this.forcedSide = null;
     this.start();
     this.spawnPlayer();
     g.weapons.resetLoadout?.();
@@ -173,13 +183,7 @@ export class Round {
     }
     if (state.phase === 'over') {
       this.endT += dt; state.endT = this.endT;
-      if (this.endT >= END_HOLD && !this.noAutoRestart) {
-        if (!multiplayer.connected ||
-            multiplayer.playerId === multiplayer.hostId) {
-          this.restart();
-        }
-        // Non-host clients wait for the host's round_sync.
-      }
+      if (this.endT >= END_HOLD && !this.noAutoRestart && !this.online) this.restart();   // online: wait for the server's round_sync
       return;
     }
     const botsDead = state.bots.length && g.bots.alive.length === 0;
@@ -190,6 +194,7 @@ export class Round {
       } else {
         state.roundTime = Math.max(0, state.roundTime - dt);
       }
+      if (this.online) return;                                  // online: the server ends the round (time / elimination)
       if (state.roundTime <= 0) { this._end('CT', 'Time ran out'); return; }
       if (botsDead) { this._end(state.side === 't' ? 'T' : 'CT', state.side === 't' ? BRAND.ctEliminated : BRAND.tEliminated); return; }
     }
@@ -237,6 +242,18 @@ export class Round {
   /** Skip the freeze (debug/test scripts). */
   skipFreeze() { if (state.phase === 'freeze') { state.freezeTime = 0; this.go = true; } }
 
-  get canRestart() { return state.phase === 'over' && this.endT > 2.5; }
+  get canRestart() { return !this.online && state.phase === 'over' && this.endT > 2.5; }
+
+  /** True while an online match is running (the server then owns rounds, clock, winner and score). */
+  get online() { return !!(multiplayer.connected && multiplayer.roomCode && multiplayer.started); }
+
+  _isBombCarrier() {
+    return !!(this.networkRound?.bombCarrierId && this.networkRound.bombCarrierId === multiplayer.playerId && state.side === 't');
+  }
+
+  _applyScore(score) {
+    if (Number.isFinite(score?.ct)) state.score.ct = score.ct;
+    if (Number.isFinite(score?.t)) state.score.t = score.t;
+  }
 }
 Round.SIDE_KEY = 'cs2.side';

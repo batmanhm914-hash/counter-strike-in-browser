@@ -72,6 +72,11 @@ function dressWorldGun(root) {
       else if (/^gun_steel_light/.test(n)) { m.map = tex.steel.map; m.color.setRGB(0.13, 0.13, 0.14); m.roughness = 0.66; m.metalness = 0.85; }
       else if (/^gun_steel/.test(n)) { m.map = tex.steel.map; m.color.setRGB(0.075, 0.08, 0.10); m.roughness = 0.54; m.metalness = 0.85; }
       else if (/^gun_black|^gun_rubber/.test(n)) { m.map = tex.speckle.map; m.color.setRGB(0.030, 0.030, 0.032); m.roughness = 0.62; m.metalness = 0.5; }
+      else if (/^awp_green/.test(n)) { m.map = tex.speckle.map; m.color.setRGB(0.16, 0.20, 0.10); m.roughness = 0.55; m.metalness = 0.1; }
+      else if (/^knife_blade/.test(n)) { m.map = tex.steel.map; m.color.setRGB(0.36, 0.37, 0.38); m.roughness = 0.25; m.metalness = 1; }
+      else if (/^knife_edge/.test(n)) { m.color.setRGB(0.78, 0.79, 0.81); m.roughness = 0.08; m.metalness = 1; }
+      else if (/^knife_handle/.test(n)) { m.map = tex.speckle.map; m.color.setRGB(0.03, 0.03, 0.033); m.roughness = 0.7; m.metalness = 0; }
+      else if (/^scope_glass/.test(n)) { m.color.setRGB(0.02, 0.03, 0.04); m.roughness = 0.05; m.metalness = 0.9; }
       else { m.color.setRGB(0.05, 0.05, 0.055); m.roughness = 0.7; m.metalness = 0.4; }
       m.envMapIntensity = 0.6; m.needsUpdate = true;
       done.set(src, m);
@@ -127,20 +132,52 @@ export class BotManager {
 
   async load() {
     const loader = new GLTFLoader();
-    for (const v of new Set(VARIANTS)) {
-      const g = await loader.loadAsync(asset(`models/bot_${v}.glb`));
-      g.scene.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
-      g.scene.userData.clips = g.animations;                                       // skinned rig: clips travel with the template
-      this.templates[v] = g.scene;
+
+    for (const [key, file] of [
+      ['phoenix', 'characters/t-phoenix.glb'],
+      ['sas', 'characters/ct-sas.glb'],
+    ]) {
+      const g = await loader.loadAsync(asset(`models/${file}`));
+      g.scene.traverse((o) => {
+        if (o.isMesh) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
+      });
+      g.scene.userData.clips = g.animations;
+      this.templates[key] = g.scene;
     }
+
+    // The CS2 agent GLBs carry no animation clips. Idle / Walk / Run come from the Mixamo Soldier clips, retargeted onto the
+    // CS2 skeleton at build time (tools/bake_cs2_anims.mjs -> public/models/characters/cs2-anims.json). Without the file the
+    // bots still work, they just stand in the bind pose.
+    try {
+      const res = await fetch(asset('models/characters/cs2-anims.json'));
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const clips = (await res.json()).map((c) => THREE.AnimationClip.parse(c));
+      for (const key of Object.keys(this.templates)) this.templates[key].userData.clips = clips;
+    } catch (err) {
+      console.warn('[BotManager] CS2 animation clips not loaded:', err);
+    }
+
     const ak = await loader.loadAsync(asset('models/ak47.glb'));                        // bot rifle = first-person AK without the hands/arms
     for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) ak.scene.getObjectByName(n)?.removeFromParent();
     dressWorldGun(ak.scene);
     this.rifle = ak.scene;
+    // world copies of the other weapons (online players are shown with whatever they carry; hands / arms removed like the rifle's)
+    this.guns = { ak47: ak.scene };
+    for (const id of ['awp', 'knife']) {
+      try {
+        const g = await loader.loadAsync(asset(`models/${id}.glb`));
+        for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) g.scene.getObjectByName(n)?.removeFromParent();
+        dressWorldGun(g.scene);
+        this.guns[id] = g.scene;
+      } catch (err) { console.warn('[BotManager] world model missing for', id, err); }
+    }
     // every material set the game can ever use, built once here (T and CT kit for each slot): a side switch between rounds
     // then swaps materials that already exist, and the CT recolour is a uniform on the same program (Cloth.js), so nothing
     // compiles mid-round whichever side the first round -- the one Game._warmShaders sees -- happens to be
-    for (let i = 0; i < NAMES.length; i++) for (const ct of [false, true]) this._matSet(VARIANTS[i], i, buildFor(i), ct);
+    // CS2 GLB materials are preserved; no legacy bot material preloading.
     return this;
   }
 
@@ -157,9 +194,10 @@ export class BotManager {
    * splits the materials again. Rolled sleeves would need a split material or new geometry -- not done here.
    */
   _clone(v, i, build, ct = false) {
-    const g = SkeletonUtils.clone(this.templates[v]); g.userData.clips = this.templates[v].userData.clips;
-    const cache = this._matSet(v, i, build, ct);
-    g.traverse((o) => { if (o.isMesh) o.material = cache.get(o.material) || o.material; });
+    const key = ct ? 'sas' : 'phoenix';
+    const template = this.templates[key];
+    const g = SkeletonUtils.clone(template);
+    g.userData.clips = template.userData.clips;
     g.scale.setScalar(build.height / RIG.height);                            // Bot normalises the bind height to RIG.height * this
     return g;
   }

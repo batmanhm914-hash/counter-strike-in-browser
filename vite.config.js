@@ -55,6 +55,7 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       port: 5189,
+      allowedHosts: ['.trycloudflare.com'],
       proxy: wsProxy
     },
     build: {

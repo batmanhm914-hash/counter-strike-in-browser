@@ -119,6 +119,7 @@ export class Game {
     this.combat = new Combat(this);
     this.bomb = await new Bomb(this).load();
     this.bots = await new BotManager(this).load();
+    this.vm.attachAgents(this.bots.templates);                // first-person arms = the CS2 agent's own (CT: SAS, T: Phoenix)
     this.remotePlayers = new RemotePlayers(this);
     this.spotter = new Spotter(this);                        // player-side "enemy spotted" perception (radio lines via Sfx)
     this.round = new Round(this);
@@ -146,7 +147,20 @@ export class Game {
     this.renderer.setAnimationLoop(() => {
       try { this._frame(); } catch (e) {
         const now = performance.now(), key = String(e?.message ?? e);
-        if (key !== this._frameErr.last || now - this._frameErr.t > 1000) { this._frameErr.last = key; this._frameErr.t = now; console.error('Game._frame:', e); }
+        if (key !== this._frameErr.last || now - this._frameErr.t > 1000) { this._frameErr.last = key; this._frameErr.t = now; console.error('Game._frame:', e);
+          let panel = document.getElementById('debug-error-panel');
+          if (!panel) {
+            panel = document.createElement('pre');
+            panel.id = 'debug-error-panel';
+            Object.assign(panel.style, {
+              position: 'fixed', inset: '10px', zIndex: '999999',
+              background: '#180909', color: '#ff7777',
+              padding: '14px', overflow: 'auto', whiteSpace: 'pre-wrap',
+              fontSize: '12px', direction: 'ltr'
+            });
+            document.body.appendChild(panel);
+          }
+          panel.textContent = String(e?.stack || e); }
       }
     });
     setTimeout(() => this.hud.radar.scan(), 0);              // 0.8 s height scan, sliced into idle time after the first frame
@@ -269,7 +283,9 @@ export class Game {
             y: p.y,
             z: p.z,
             yaw: this.player.yaw,
-            pitch: this.player.pitch
+            pitch: this.player.pitch,
+            weapon: this.weapons.current,          // what the others see in his hands
+            crouch: !!this.player.crouching
           });
         }
       } else {

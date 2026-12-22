@@ -5,6 +5,18 @@ import { WEAPONS } from './WeaponDefs.js';
 import { weaponTextureSets } from './WeaponTextures.js';
 import { makeFlashTextures } from '../fx/MuzzleFlash.js';
 import { bus, Events } from '../core/EventBus.js';
+import { state } from '../core/GameState.js';
+import { FPArms, ARM_POSES } from './FPArms.js';
+
+// Team kit for the player's own arms (sRGB). Targets are the average colours of the CS2 agents' own textures: SAS (CT) body
+// ~ #474847 black/charcoal, glove_hardknuckle_black ~ #4d4d4e; Phoenix (T) body ~ #827568 khaki/sand, glove_fullfinger ~ #444343.
+// The procedural cloth maps keep their weave / wear; these only multiply their colour (bases = the map albedos in WeaponTextures.js).
+const CLOTH_BASE = { sleeve: [75, 79, 71], glove: [42, 44, 46] };
+const TEAM_CLOTH = {
+  ct: { sleeve: [58, 60, 60], glove: [52, 52, 54] },
+  t: { sleeve: [130, 117, 104], glove: [68, 67, 67] },
+};
+const _c1 = new THREE.Color(), _c2 = new THREE.Color(), _dm = new THREE.Matrix4();
 
 const ss = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const _q = new THREE.Quaternion(), _v = new THREE.Vector3(), _e = new THREE.Euler();
@@ -116,8 +128,8 @@ export class ViewModel {
     const n = m.name;
     const BARE = [0.256, 0.268, 0.282];         // #8a8d90 linear
     if (/^glove_palm/.test(n)) applySet(m, tex.leather, { color: [1, 1, 1] });      // cloth albedos are absolute in the maps (#3a3634 Amara palm,
-    else if (/^glove/.test(n)) applySet(m, tex.fabric, { color: [1, 1, 1] });       // #2a2c2e nylon knit, #4b4f47 rip-stop): no tint multiplier
-    else if (/^sleeve/.test(n)) applySet(m, tex.ripstop, { color: [1, 1, 1] });
+    else if (/^glove/.test(n)) { applySet(m, tex.fabric, { color: [1, 1, 1] }); this._cloth.push([m, 'glove']); }       // #2a2c2e nylon knit, #4b4f47 rip-stop): no tint multiplier
+    else if (/^sleeve/.test(n)) { applySet(m, tex.ripstop, { color: [1, 1, 1] }); this._cloth.push([m, 'sleeve']); }
     else if (/^gun_wood/.test(n)) applySet(m, tex.wood, { color: [1, 1, 1] });
     else if (/^gun_bakelite/.test(n)) applySet(m, tex.bakelite, { color: [1, 1, 1], roughness: 0.30 });
     else if (/^gun_steel_light/.test(n)) { applySet(m, tex.steel, { color: [0.024, 0.027, 0.031], roughness: 0.50, metalness: 0.9 }); addEdgeWear(m, [0.16, 0.17, 0.18], 0.42); this._envMats.push([m, 0.9]); }   // stamped dust cover / mag: a shade greyer; its wide rounded bevels are all "edge", so only faint scuffs
@@ -139,7 +151,7 @@ export class ViewModel {
   async load() {
     const loader = new GLTFLoader();
     const tex = weaponTextureSets();
-    this._dressed = new Set(); this._envMats = [];
+    this._dressed = new Set(); this._envMats = []; this._cloth = []; this._sideApplied = null;
     await Promise.all(Object.entries(WEAPONS).map(async ([id, def]) => {
       const g = await loader.loadAsync(def.model);
       const grp = new THREE.Group(); grp.name = id;
@@ -168,12 +180,67 @@ export class ViewModel {
         if (bb.isEmpty()) continue;
         const ctr = bb.getCenter(new THREE.Vector3()); node.position.copy(ctr); for (const c of node.children) c.position.sub(ctr);
       }
-      this.weapons[id] = { def, group: grp, nodes, mag: nodes.Mag, handL: nodes.HandL, armL: nodes.ArmL, muzzle: nodes.Muzzle, eject: nodes.Eject, magHome: nodes.Mag?.position.clone(), handLHome: nodes.HandL?.position.clone(), handLRotHome: nodes.HandL?.rotation.clone(), armLHome: nodes.ArmL?.position.clone() };
+      this.weapons[id] = { id, def, group: grp, nodes, mag: nodes.Mag, handL: nodes.HandL, armL: nodes.ArmL, muzzle: nodes.Muzzle, eject: nodes.Eject, magHome: nodes.Mag?.position.clone(), handLHome: nodes.HandL?.position.clone(), handLRotHome: nodes.HandL?.rotation.clone(), armLHome: nodes.ArmL?.position.clone() };
     }));
+    this._sideApplied = null; this._applyTeamKit();     // after ALL weapon GLBs are loaded, so every sleeve / glove material is tinted
     return this;
   }
 
+  /**
+   * Swap the weapon GLBs' built-in hands / forearms for the arms of the CS2 agents (SAS = CT, Phoenix = T), posed by IK onto each
+   * weapon's grips (FPArms.js, ARM_POSES). `templates` = BotManager.templates (the already-loaded agent GLBs: no second download).
+   * Without them (or for a weapon with no pose entry) the original hands stay.
+   */
+  attachAgents(templates) {
+    if (this.rigs) return;
+    const rigs = {};
+    for (const [side, key] of [['ct', 'sas'], ['t', 'phoenix']]) {
+      if (!templates?.[key]) continue;
+      try { rigs[side] = new FPArms(templates[key]); this.scene.add(rigs[side].group); rigs[side].group.visible = false; }
+      catch (err) { console.warn('[ViewModel] agent arms failed for', key, err); }
+    }
+    if (!Object.keys(rigs).length) return;
+    this.rigs = rigs;
+    for (const w of Object.values(this.weapons)) {
+      if (!ARM_POSES[w.id]) continue;
+      for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) if (w.nodes[n]) w.nodes[n].visible = false;
+      if (w.handL) w.handLInv = this._gunRel(w.handL, w.group, new THREE.Matrix4().compose(w.handLHome, new THREE.Quaternion().setFromEuler(w.handLRotHome), w.handL.scale)).invert();
+    }
+  }
+
+  /** `local` (a node's local matrix) expressed in the gun group's space: the node's parents' matrices up to (not including) the group. */
+  _gunRel(node, grp, local, out = new THREE.Matrix4()) {
+    out.copy(local);
+    for (let p = node.parent; p && p !== grp; p = p.parent) out.premultiply(p.matrix);
+    return out;
+  }
+
+  /** Per-frame arm pose (called at the end of update, after the gun group has its final transform). */
+  _updateArms(dt, w, g) {
+    const rigs = this.rigs, pose = ARM_POSES[w.id];
+    const side = state.side === 't' ? 't' : 'ct', warm = dt === 0;     // the warm-up frame shows both kits so both texture sets are uploaded
+    for (const k of Object.keys(rigs)) rigs[k].group.visible = !!pose && g.visible && (warm || k === side);
+    const rig = rigs[side] || rigs.ct || rigs.t;
+    if (!pose || !g.visible || !rig) return;
+    let delta = null;
+    if (w.handL && w.handLInv && pose.L) { delta = _dm.copy(w.handL.matrix); this._gunRel(w.handL, g, delta, delta).multiply(w.handLInv); }
+    g.updateMatrixWorld(true);
+    rig.update(g.matrixWorld, pose, delta);
+  }
+
+  /** Dress the player's arms in the kit of the side he plays this round (SAS for CT, Phoenix for T). Cheap: a few colour writes, only on a change. */
+  _applyTeamKit() {
+    const side = state.side === 't' ? 't' : 'ct';
+    if (side === this._sideApplied || !this._cloth?.length) return;
+    this._sideApplied = side;
+    for (const [m, kind] of this._cloth) {
+      const base = _c1.setRGB(...CLOTH_BASE[kind].map((v) => v / 255), THREE.SRGBColorSpace), want = _c2.setRGB(...TEAM_CLOTH[side][kind].map((v) => v / 255), THREE.SRGBColorSpace);
+      m.color.setRGB(want.r / base.r, want.g / base.g, want.b / base.b);
+    }
+  }
+
   setActive(id) {
+    this._applyTeamKit();
     for (const w of Object.values(this.weapons)) w.group.visible = false;
     this.active = this.weapons[id] || null;
     if (this.active) { this.active.group.visible = true; this._resetParts(this.active); }
@@ -228,6 +295,7 @@ export class ViewModel {
    * the bullets go. No allocation: scratch objects are module-level.
    */
   update(dt, ctx) {
+    this._applyTeamKit();
     const w = this.active; if (!w) return;
     const { player, mouseDX, mouseDY, scoped } = ctx;
     const ads = ctx.ads ?? 0, adsDef = w.def.ads;
@@ -309,6 +377,7 @@ export class ViewModel {
     }
 
     g.visible = !this.hidden && !scoped;
+    if (this.rigs) this._updateArms(dt, w, g);
 
     // --- muzzle flash (+ its light) follows the muzzle; fades out fast over flashT0
     if (this.flashT > 0) {

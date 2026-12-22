@@ -4,6 +4,8 @@ import { state } from '../core/GameState.js';
 import { WEAPONS, falloff } from '../gameplay/WeaponDefs.js';
 import { PLAYER } from '../core/Constants.js';
 import { difficulty } from './Difficulty.js';
+import { Ragdoll } from './Ragdoll.js';
+import { Locomotion } from './Locomotion.js';
 
 const UP = new THREE.Vector3(0, 1, 0), DOWN = new THREE.Vector3(0, -1, 0);
 const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _eye = new THREE.Vector3(), _ray = new THREE.Ray(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion();
@@ -29,7 +31,8 @@ export const PROFILES = {
  * Exposed as window.__rig for live tuning from the console.
  */
 export const RIG = {
-  height: 1.83, eye: 0.935, faceZ: -1,          // eye: fraction of standing height (anthropometric ~0.936)
+  height: 1.83, eye: 0.935, faceZ: 1,           // faceZ +1: the CS2 agent GLBs (t-phoenix / ct-sas) face +Z, so the model is turned 180 deg to face the bot's -Z forward
+                                                // eye: fraction of standing height (anthropometric ~0.936)
   eyeAboveHead: 0.1475,                         // eye height above the Head joint at RIG.height (m); the eye follows the posed skull, not a ratio
   clips: {
     idle: [/rifle.*idle|idle.*rifle|aim.*idle/i, /idle|stand|breath/i],
@@ -109,61 +112,138 @@ export const NEUTRAL_BUILD = {
   blade: 1,            // bladed-stance multiplier
   crouchBias: 1,       // engage-range crouch preference multiplier
 };
+const FINGER_KEYS = ['index', 'middle', 'ring', 'pinky'];
 const BONES = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'HeadTop_End', 'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand', 'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand',
   'LeftUpLeg', 'LeftLeg', 'LeftFoot', 'LeftToeBase', 'RightUpLeg', 'RightLeg', 'RightFoot', 'RightToeBase'];
 const normName = (s) => s.toLowerCase().replace(/mixamorig/g, '').replace(/[^a-z0-9]/g, '');
+
 function findBones(root) {
-  const want = Object.fromEntries(BONES.map((b) => [normName(b), b])), map = {};
-  root.traverse((o) => { if (!o.isBone) return; const k = want[normName(o.name)]; if (k && !map[k]) map[k] = o; });
-  return map;
+  const aliases = {
+    Hips: ['pelvis'],
+    Spine: ['spine_0'],
+    Spine1: ['spine_1'],
+    Spine2: ['spine_2', 'spine_3'],
+    Neck: ['neck_0'],
+    Head: ['head_0'],
+    LeftShoulder: ['clavicle_L'],
+    RightShoulder: ['clavicle_R'],
+    LeftArm: ['arm_upper_L'],
+    RightArm: ['arm_upper_R'],
+    LeftForeArm: ['arm_lower_L'],
+    RightForeArm: ['arm_lower_R'],
+    LeftHand: ['hand_L'],
+    RightHand: ['hand_R'],
+    LeftUpLeg: ['leg_upper_L'],
+    RightUpLeg: ['leg_upper_R'],
+    LeftLeg: ['leg_lower_L'],
+    RightLeg: ['leg_lower_R'],
+    LeftFoot: ['ankle_L'],
+    RightFoot: ['ankle_R'],
+  };
+
+  const norm = s => s.toLowerCase().replace(/mixamorig/g, '').replace(/[^a-z0-9]/g, '');
+  const nodes = [];
+  root.traverse(o => { if (o.isBone) nodes.push(o); });
+  const result = {};
+
+  for (const name of BONES) {
+    const wanted = [name, ...(aliases[name] || [])].map(norm);
+    result[name] = nodes.find(b => wanted.includes(norm(b.name))) || null;
+  }
+  return result;
 }
-const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'], FINGER_KEYS = FINGERS.map((f) => f.toLowerCase());
-/**
- * Per hand: the finger chains, the axis to curl them about, and the hand's own (fingers, palm) frame.
- *
- * All measured in the hand bone's own frame from the loaded REST pose, so nothing here depends on an axis convention
- * the exporter happened to pick (this rig's inverse-bind matrices disagree with its node hierarchy by 90 deg on the
- * wrists, so the bind pose is not usable for this). It is also self-checking in two places: the finger direction is
- * the metacarpals, hand -> middle knuckle, which is a rest translation and so survives the MakeHuman base hand being
- * modelled half-curled; and the flexion axis picks its own sign by testing which way actually closes the hand.
- * Call before the mixer has run.
- */
+
+
+
 function findGrip(root) {
-  const idx = {}; root.traverse((o) => { if (o.isBone) idx[normName(o.name)] = o; });
+  const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const idx = {};
+  root.traverse(o => {
+    if (o.isBone) idx[norm(o.name)] = o;
+  });
+
   root.updateMatrixWorld(true);
   const out = {};
+
   for (const side of ['Left', 'Right']) {
-    const hand = idx[normName(side + 'Hand')]; if (!hand) continue;
+    const suffix = side === 'Left' ? 'L' : 'R';
+    const hand = idx[norm(`hand_${suffix}`)] || idx[norm(`mixamorig:${side}Hand`)];
+    if (!hand) continue;
+
     const inv = new THREE.Matrix4().copy(hand.matrixWorld).invert();
-    const at = (n) => {
-      const b = idx[normName(side + n)];
-      return b ? new THREE.Vector3().setFromMatrixPosition(b.matrixWorld).applyMatrix4(inv) : null;
+
+    const at = (finger, i) => {
+      const mixamoNames = {
+        index: 'Index',
+        middle: 'Middle',
+        ring: 'Ring',
+        pinky: 'Pinky',
+        thumb: 'Thumb'
+      };
+      const cs = idx[norm(`finger_${finger}_${i}_${suffix}`)];
+      const mx = idx[norm(`mixamorig:${side}Hand${mixamoNames[finger]}${i + 1}`)];
+      const b = cs || mx;
+      return b
+        ? new THREE.Vector3().setFromMatrixPosition(b.matrixWorld).applyMatrix4(inv)
+        : null;
     };
-    const m1 = at('HandMiddle1'), m3 = at('HandMiddle3') || at('HandMiddle2');
-    const i1 = at('HandIndex1'), p1 = at('HandPinky1');
-    const t1 = at('HandThumb1'), t3 = at('HandThumb3') || at('HandThumb2');
+
+    const m1 = at('middle', 0), m3 = at('middle', 2);
+    const i1 = at('index', 0), p1 = at('pinky', 0);
+    const t1 = at('thumb', 0), t3 = at('thumb', 2);
+
     if (!m1 || !i1 || !p1) continue;
-    const fdir = m1.clone().normalize(), curl = i1.clone().sub(p1).normalize();   // the wrist is the origin here
-    if (m3) {                                                          // +90 deg about the flexion axis must close the hand
-      const near = (sg) => m3.clone().sub(m1).applyAxisAngle(curl, sg * Math.PI / 2).add(m1).length();
+
+    const fdir = m1.clone().normalize();
+    const curl = i1.clone().sub(p1).normalize();
+
+    if (m3) {
+      const near = sg => m3.clone().sub(m1)
+        .applyAxisAngle(curl, sg * Math.PI / 2)
+        .add(m1).length();
       if (near(1) > near(-1)) curl.negate();
     }
-    const palmOut = new THREE.Vector3().crossVectors(curl, fdir).normalize();   // = where a curling fingertip travels
-    const thumb = t1 && t3 ? new THREE.Vector3().crossVectors(t3.clone().sub(t1).normalize(), palmOut).normalize() : curl.clone();
-    const chain = (pre, n) => { const c = []; for (let j = 1; j <= n; j++) { const b = idx[normName(side + pre + j)]; if (b) c.push(b); } return c; };
-    const gm = new THREE.Matrix4().makeBasis(fdir, palmOut, new THREE.Vector3().crossVectors(fdir, palmOut));
+
+    const palmOut = new THREE.Vector3().crossVectors(curl, fdir).normalize();
+    const thumbAxis = t1 && t3
+      ? new THREE.Vector3().crossVectors(
+          t3.clone().sub(t1).normalize(), palmOut
+        ).normalize()
+      : curl.clone();
+
+    const chain = finger => {
+      const c = [];
+      for (let j = 0; j < 3; j++) {
+        const mixamoNames = {
+          index: 'Index',
+          middle: 'Middle',
+          ring: 'Ring',
+          pinky: 'Pinky',
+          thumb: 'Thumb'
+        };
+        const cs = idx[norm(`finger_${finger}_${j}_${suffix}`)];
+        const mx = idx[norm(`mixamorig:${side}Hand${mixamoNames[finger]}${j + 1}`)];
+        const b = cs || mx;
+        if (b) c.push(b);
+      }
+      return c;
+    };
+
+    const gm = new THREE.Matrix4().makeBasis(
+      fdir, palmOut,
+      new THREE.Vector3().crossVectors(fdir, palmOut)
+    );
+
     out[side] = {
-      hand, curl, palmOut, thumbAxis: thumb,
+      hand, curl, palmOut, thumbAxis,
       qGrip: new THREE.Quaternion().setFromRotationMatrix(gm).invert(),
-      chains: FINGERS.map((f) => chain('Hand' + f, 3)).filter((c) => c.length),
-      thumb: chain('HandThumb', 3),
+      chains: ['index', 'middle', 'ring', 'pinky'].map(chain).filter(c => c.length),
+      thumb: chain('thumb')
     };
   }
+
   return out;
 }
-// per-part hit capsules between bone pairs: [from, to (null = end bone: axis from the joint through its skin's centroid),
-// part, skin bones whose dominated vertices the capsule is fitted to ('*' = whole subtree, e.g. fingers/toes), nominal
-// radius (m, 1.83 m bot), max fitted radius]. Damage multipliers per part live in Combat.js.
 const HITBOXES = [
   ['Head', null, 'head', ['Head*'], 0.105, 0.115], ['Neck', 'Head', 'head', ['Neck'], 0.07, 0.09],
   ['Spine1', 'Neck', 'chest', ['Spine1', 'Spine2'], 0.17, 0.21], ['LeftShoulder', 'LeftArm', 'chest', ['LeftShoulder'], 0.08, 0.12], ['RightShoulder', 'RightArm', 'chest', ['RightShoulder'], 0.08, 0.12],
@@ -275,10 +355,25 @@ export class Bot {
       this.actions[role] = a;
     }
     this.hasCrouchClip = !!(this.actions.crouchIdle || this.actions.crouchWalk);
+    // Full-body locomotion (Locomotion.js): stride-matched gait, strafing, crouch and ground IK replace the clip picker below.
+    // `hasCrouchClip` then means "something else folds the legs", which switches off the old fixed-angle crouch fallback.
+    this.loco = null;
+    try {
+      const l = new Locomotion(model, { idle: this.actions.idle, walk: this.actions.walk, run: this.actions.run }, this.mixer, this.map?.collider?.geometry?.boundsTree || null);
+      if (l.ok) { this.loco = l; this.hasCrouchClip = true; }
+    } catch (err) { console.warn('[Bot] locomotion unavailable', err); }
     // the mixer only writes a bone when its blended value changes, so the procedural layer is undone by hand before every update
-    const posed = Object.values(this.bones);
-    for (const g of Object.values(this.grip)) posed.push(...g.thumb, ...g.chains.flat());   // the grip curl is procedural too
-    this._snap = posed.map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone(), on: false }));
+    const posed = Object.values(this.bones).filter(Boolean);
+    for (const g of Object.values(this.grip || {})) {
+      if (!g) continue;
+      if (Array.isArray(g.thumb)) posed.push(...g.thumb);
+      if (Array.isArray(g.chains)) {
+        for (const chain of g.chains) {
+          if (Array.isArray(chain)) posed.push(...chain);
+        }
+      }
+    }
+    this._snap = posed.filter(b => b && b.position && b.quaternion).map((b) => ({ b, p: b.position.clone(), q: b.quaternion.clone(), on: false }));
 
     this.position = spawn.clone(); this.yaw = 0; this.aimYaw = 0; this.aimPitch = 0;
     this.velocity = new THREE.Vector3(); this.speed = 0; this.moveBlend = 0;
@@ -492,6 +587,7 @@ export class Bot {
 
   takeDamage({ amount, part, dir, shooter, weapon, headshot }) {
     if (!this.alive) return;
+    this._lastHitPart = part;
     this.hp -= amount;
     this.awareT = this.reaction;
     this.flinch = 1; this.hurtT = 0;
@@ -518,6 +614,21 @@ export class Bot {
     // death clip if the rig has one; otherwise a procedural fall (see _updateDeath). Head/arm flop randomisation for the fallback.
     const sgn = Math.random() < 0.5 ? 1 : -1;
     this.deathHead = [rnd(-15, 15) * D, rnd(20, 45) * D * sgn, rnd(30, 50) * D * -sgn]; this.deathSgn = sgn;
+    // physical death (Ragdoll.js): the body drops from the pose it died in and takes the kick of the shot. Only when the rig has no death
+    // clip of its own; if the ragdoll cannot be built (missing bones / no collider) the procedural fall below is used as before.
+    this.ragdoll = null;
+    if (!this.actions.death) {
+      const bvh = this.map?.collider?.geometry?.boundsTree;
+      if (bvh) {
+        this.group.updateMatrixWorld(true);
+        const rd = new Ragdoll(this.model, bvh, {
+          dir: dir ? new THREE.Vector3().copy(dir) : this.forward(new THREE.Vector3()).negate(),
+          strength: weapon === 'awp' ? 2.8 : 1.6, up: weapon === 'awp' ? 0.25 : 0.35, headshot, hitPart: this._lastHitPart || 'chest',
+          forward: this.forward(new THREE.Vector3()),
+        });
+        if (rd.ok) this.ragdoll = rd;
+      }
+    }
     if (this.actions.death) this._play('death', 0.12);
     this.mgr.onBotDeath(this, killer, weapon, headshot);
   }
@@ -1076,13 +1187,27 @@ export class Bot {
     if (cr > 0.5 && this.hasCrouchClip) role = moving ? (A.crouchWalk ? 'crouchWalk' : 'crouchIdle') : (A.crouchIdle ? 'crouchIdle' : 'crouchWalk');
     else if (moving) role = spd > 2.6 && A.run ? 'run' : (A.walk ? 'walk' : 'run');
     else role = ab > 0.5 && A.aim ? 'aim' : 'idle';
-    this._play(role);
-    if (this.cur) {
-      const nominal = this.curRole === 'run' ? RIG.speedRun : this.curRole === 'walk' ? RIG.speedWalk : this.curRole === 'crouchWalk' ? RIG.speedWalk * 0.75 : 0;
-      this.cur.timeScale = (nominal ? THREE.MathUtils.clamp(spd / nominal, 0.5, 1.7) : 1) * this.build.tempo;
+    if (this.loco) {
+      // velocity from what the bot really did this frame (its path follower moves it; speed alone says nothing about direction)
+      const lp = this._lastPos || (this._lastPos = this.position.clone());
+      let vx = 0, vz = 0;
+      if (dt > 1e-4) { vx = (this.position.x - lp.x) / dt; vz = (this.position.z - lp.z) / dt; }
+      lp.copy(this.position);
+      this._restoreMixed();
+      // right after the mixer and BEFORE the locomotion layer: snapshot the pure clip pose, then apply the body build. _applyBuild is
+      // not idempotent (it nudges the shoulders), so it must run exactly once per frame on a restored pose -- saving after the layer, or
+      // applying it twice, makes the shoulders drift further every frame and the mesh stretches into spikes.
+      this.loco.update(dt, { vx, vz, vy: 0, yaw: this.yaw, crouchT: cr, grounded: true, groundY: this.position.y },
+        () => { this._saveMixed(); this._applyBuild(); });
+    } else {
+      this._play(role);
+      if (this.cur) {
+        const nominal = this.curRole === 'run' ? RIG.speedRun : this.curRole === 'walk' ? RIG.speedWalk : this.curRole === 'crouchWalk' ? RIG.speedWalk * 0.75 : 0;
+        this.cur.timeScale = (nominal ? THREE.MathUtils.clamp(spd / nominal, 0.5, 1.7) : 1) * this.build.tempo;
+      }
+      this._restoreMixed(); this.mixer.update(dt); this._saveMixed();
+      this._applyBuild();
     }
-    this._restoreMixed(); this.mixer.update(dt); this._saveMixed();
-    this._applyBuild();
     // ---- procedural layer: crouch fallback, torso/head onto the aim, rifle hold
     this.group.updateMatrixWorld(true);
     const B = this.bones, right = this.right(_v3), fwd = this.forward(_v2);
@@ -1118,6 +1243,7 @@ export class Bot {
     const t = this.deathT, R = this.parts.Rifle, B = this.bones;
     // weapon leaves the hand at 0.1 s
     if (t > 0.1 && R && R.parent !== this.game.scene) this.mgr.dropWeapon(this);
+    if (this.ragdoll) { this.ragdoll.update(dt); return; }                                  // physical death: nothing else touches the bones
     this._restoreMixed();
     if (this.actions.death) { this.mixer.update(dt); this._saveMixed(); this._applyBuild(); this.group.updateMatrixWorld(true); return; }   // clip-driven death
     // procedural fall: 0-0.18 s collapse (knees buckle, clip freezes) -> 0.12-0.55 s the body pivots about the feet -> lies still

@@ -8,6 +8,7 @@ class MultiplayerClient {
     this.hostId = null;
     this.started = false;
     this.startAt = null;
+    this.keepAlive = null;
   }
 
   connect(type, code = '', name = 'Player') {
@@ -26,6 +27,12 @@ class MultiplayerClient {
         code,
         name: String(name).slice(0, 16)
       }));
+
+      // keep-alive: an idle lobby socket is silently dropped by phone networks / proxies, which used to destroy the room
+      clearInterval(this.keepAlive);
+      this.keepAlive = setInterval(() => {
+        if (this.socket === socket && socket.readyState === WebSocket.OPEN) socket.send('{"type":"ping"}');
+      }, 20000);
 
       this.emit('connected');
     };
@@ -47,6 +54,7 @@ class MultiplayerClient {
 
     socket.onclose = () => {
       if (this.socket !== socket) return;
+      clearInterval(this.keepAlive);
 
       this.socket = null;
       this.emit('disconnected');
@@ -82,6 +90,9 @@ class MultiplayerClient {
     if (type === 'room_state') {
       this.hostId = data.hostId;
       this.started = !!data.started;
+      // the roster is the truth about our own team too (never trust a stale copy)
+      const me = data.players?.find(p => p.id === this.playerId);
+      if (me?.team) this.team = me.team;
     }
 
     if (type === 'match_start') {
@@ -111,6 +122,7 @@ class MultiplayerClient {
     this.playerId = null;
     this.roomCode = null;
     this.team = null;
+    clearInterval(this.keepAlive);
 
     if (socket) {
       socket.onopen = null;
@@ -142,6 +154,15 @@ class MultiplayerClient {
       melee: !!hit.melee,
       kind: hit.kind
     });
+  }
+
+  /** Bomb (server-authoritative): the carrier finished planting / a CT started, stopped or finished defusing. */
+  plantBomb(pos, yaw) {
+    return this.send({ type: 'bomb_plant', x: pos.x, y: pos.y, z: pos.z, yaw });
+  }
+
+  defuseBomb(state) {
+    return this.send({ type: 'bomb_defuse', state });
   }
 
   setReady(ready) {

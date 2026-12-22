@@ -35,3 +35,17 @@ desktop.ini
 .idea/
 .vscode/
 dist-wavedash/
+
+# added by publish-updates.sh: third-party reference clone, local backups, trash of the cleanup script
+cs2-web/
+_cs_trash*/
+*.pre-*
+*.before-*
+*.backup-*
+*-backup
+*.debug-backup
+*.bak
+*.bak2
+*.backup
+*.keybackup
+README.backup.md

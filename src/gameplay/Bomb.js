@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { bus, Events } from '../core/EventBus.js';
 import { asset } from '../core/Constants.js';
 import { state } from '../core/GameState.js';
+import { multiplayer } from '../net/MultiplayerClient.js';
 
 const BOMB_TIME = 40;          // CS2 default mp_c4timer
 const DEFUSE_TIME = 5;         // with kit (CTs on this map carry one)
@@ -27,11 +28,32 @@ export class Bomb {
     this.planted = false; this.exploded = false; this.defused = false;
     this.timer = BOMB_TIME; this.beepT = 0; this.ledOn = 0;
     this.defusing = false; this.defuseT = 0;
-    this.planting = false; this.plantT = 0;
+    this.planting = false; this.plantT = 0; this._defuseSent = false;
     this.position = new THREE.Vector3();
     this.flashEl = null;
     bus.on(Events.BOMB_PLANTED, (e) => this.plant(e.pos, e.yaw ?? e.bot?.yaw ?? 0));
+
+    // ONLINE: the server owns the C4 (who carries it, the plant, the 40 s timer, the defuse, the blast). The local logic only
+    // detects "I finished planting / defusing" and sends it; every client (the planter too) reacts to the server's messages.
+    multiplayer.on('bomb_planted', (m) => {
+      if (this.planted) return;
+      this.timer = Math.max(0.1, (Number(m.timeLeft) || BOMB_TIME * 1000) / 1000);        // the rest of the server's countdown
+      bus.emit(Events.BOMB_PLANTED, { player: m.planterId === multiplayer.playerId, pos: new THREE.Vector3(m.x, m.y, m.z), yaw: m.yaw || 0 });
+      state.bombTime = this.timer;
+    });
+    multiplayer.on('bomb_defused', () => { if (this.planted && !this.defused && !this.exploded) this.defuse(); });
+    multiplayer.on('bomb_exploded', () => { if (this.planted && !this.exploded && !this.defused) this.explode(); });
+    multiplayer.on('bomb_defuse_start', (m) => {
+      if (m.id === multiplayer.playerId) return;
+      state.bomb.defuser = m.name || 'CT';
+      bus.emit(Events.SOUND, { id: 'c4_defuse_start', pos: this.position.clone() });
+    });
+    multiplayer.on('bomb_defuse_stop', (m) => { if (m.id !== multiplayer.playerId) state.bomb.defuser = null; });
+    multiplayer.on('bomb_carrier', (m) => { state.player.hasBomb = m.id === multiplayer.playerId && state.player.alive && state.side === 't'; });
   }
+
+  /** True while an online match runs: the server decides, this client only reports and mirrors. */
+  get online() { return !!(multiplayer.connected && multiplayer.roomCode && multiplayer.started); }
 
   /** Inside the A plant zone (the BOMBSITE marker: horizontal radius, same floor)? Shared by the player's plant and the T bots' plant spot. */
   inPlantZone(pos) {
@@ -109,7 +131,7 @@ export class Bomb {
     if (this.led) this.led.emissiveIntensity = on ? 6 : 0.15;
     this.light.intensity = on ? 1.6 : 0;
     this._updateDefuse(dt);
-    if (this.timer <= 0) this.explode();
+    if (this.timer <= 0 && !this.online) this.explode();     // online: wait for the server's bomb_exploded
   }
 
   /**
@@ -128,7 +150,8 @@ export class Bomb {
       this.plantT += dt;
       if (this.plantT >= PLANT_TIME) {
         this.planting = false; state.player.hasBomb = false;
-        bus.emit(Events.BOMB_PLANTED, { player: true, pos: p.position.clone(), yaw: p.yaw });
+        if (this.online) multiplayer.plantBomb(p.position, p.yaw);       // the planted C4 appears (for everybody) when the server confirms
+        else bus.emit(Events.BOMB_PLANTED, { player: true, pos: p.position.clone(), yaw: p.yaw });
       }
     }
     state.player.planting = this.planting; state.player.plantProgress = this.planting ? this.plantT / PLANT_TIME : 0; state.player.plantTime = PLANT_TIME;
@@ -161,11 +184,14 @@ export class Bomb {
     }
     state.bomb.canDefuse = can;
     const want = can && inp.action('interact');
-    if (want && !this.defusing) { this.defusing = true; this.defuseT = 0; bus.emit(Events.BOMB_DEFUSE_START, { kit: true }); bus.emit(Events.SOUND, { id: 'c4_defuse_start', pos: this.position.clone() }); }
-    else if (!want && this.defusing) { this.defusing = false; this.defuseT = 0; bus.emit(Events.BOMB_DEFUSE_STOP, {}); }
+    if (want && !this.defusing) { this.defusing = true; this.defuseT = 0; this._defuseSent = false; if (this.online) multiplayer.defuseBomb('start'); bus.emit(Events.BOMB_DEFUSE_START, { kit: true }); bus.emit(Events.SOUND, { id: 'c4_defuse_start', pos: this.position.clone() }); }
+    else if (!want && this.defusing) { this.defusing = false; this.defuseT = 0; if (this.online) multiplayer.defuseBomb('stop'); bus.emit(Events.BOMB_DEFUSE_STOP, {}); }
     if (this.defusing) {
       this.defuseT += dt;
-      if (this.defuseT >= DEFUSE_TIME) this.defuse();
+      if (this.defuseT >= DEFUSE_TIME) {
+        if (!this.online) this.defuse();
+        else if (!this._defuseSent) { this._defuseSent = true; multiplayer.defuseBomb('done'); }     // the server confirms with bomb_defused
+      }
     }
     state.player.defusing = this.defusing; state.player.defuseProgress = this.defusing ? this.defuseT / DEFUSE_TIME : 0; state.player.defuseTime = DEFUSE_TIME;
   }
@@ -194,9 +220,10 @@ export class Bomb {
     bus.emit(Events.BOMB_EXPLODED, { pos, dist: pdist, k: pk });
     // damage: player (no LOS check; C4 goes through walls in CS) + bots
     const dmgAt = (p) => { const d = Math.max(0, p.distanceTo(pos) - 0.6); return d >= BLAST_RADIUS ? 0 : BLAST_DAMAGE * Math.pow(1 - d / BLAST_RADIUS, 1.6); };
-    const pd = dmgAt(this.game.player.position);
+    const online = this.online;                // online: the server applies the blast to every player (player_damaged / player_died)
+    const pd = online ? 0 : dmgAt(this.game.player.position);
     if (pd > 0) this.game.combat.damagePlayer({ amount: pd, dir: this.game.player.position.clone().sub(pos).normalize(), attacker: 'C4', weapon: 'c4', part: 'chest', armorPen: 1 });
-    for (const b of this.game.bots.bots) {
+    for (const b of online ? [] : this.game.bots.bots) {
       if (!b.alive) continue;
       const d = dmgAt(b.position);
       if (d > 0) b.takeDamage({ amount: d, part: 'chest', dir: b.position.clone().sub(pos).normalize(), point: b.position.clone().setY(b.position.y + 1), shooter: 'C4', weapon: 'c4', headshot: false });
