@@ -56,7 +56,7 @@ export class Impacts {
     const geo = new THREE.PlaneGeometry(1, 1);
     const tile = new THREE.InstancedBufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aTile', tile);
-    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16 });
     const uni = { uMinPx: { value: minPx }, uPxK: { value: 0.0016 } };   // uPxK: world metres per screen pixel at 1 m depth (update() refreshes it)
     mat.userData.uniforms = uni;
     mat.onBeforeCompile = (s) => {

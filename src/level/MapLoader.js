@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshBVH, StaticGeometryGenerator, acceleratedRaycast, computeBoundsTree, disposeBoundsTree } from 'three-mesh-bvh';
-import { ASSETS } from '../core/Constants.js';
+import { ASSETS, asset } from '../core/Constants.js';
 import { applyGrime, buildWallProximity } from './Grime.js';
 
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
@@ -26,9 +26,11 @@ export class MapLoader {
 
   async load(onProgress) {
     const loader = new GLTFLoader();
+    const fixesP = fetch(asset('models/map-fixes.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null);   // tiny; loads alongside the map
     const gltf = await new Promise((res, rej) => loader.load(ASSETS.MAP, res, (e) => onProgress?.(e.loaded / (e.total || 1)), rej));
     const root = gltf.scene;
     this.root = root;
+    this._applyMapFixes(root, await fixesP);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     root.traverse((o) => {
@@ -62,8 +64,59 @@ export class MapLoader {
     return this;
   }
 
+  /**
+   * Fixes for authoring errors in the map file (tools: public/models/map-fixes.json, generated from a scan of the geometry).
+   *  - stonePatchesToPlaster: tall panels of the stone-skirting mesh that lie exactly on top of the wall plaster (0.9 m skirting
+   *    strips are fine; these are 1-3 m high, at mid-wall) showed as flickering gravel polygons. They keep their place but are
+   *    drawn with the plaster material (the plaster that already covers part of them wins, see the depth ranks below).
+   * Triangles are only re-ordered and re-grouped, never removed, so the collider and the surface raycasts are unchanged.
+   */
+  _applyMapFixes(root, fixes) {
+    const list = fixes?.stonePatchesToPlaster;
+    if (!list?.length) return;
+    let stone = null, plaster = null;
+    root.traverse((o) => {
+      if (!o.isMesh || Array.isArray(o.material)) return;
+      if (o.material?.name === 'stone_base') stone = o;
+      else if (o.material?.name === 'wall_plaster') plaster = o;
+    });
+    const g = stone?.geometry;
+    if (!stone || !plaster || !g?.index) return;
+    const src = g.index.array, tris = g.index.count / 3, mark = new Set(list);
+    if (list.some((t) => t >= tris)) return;                          // the map file changed: the list no longer fits, do nothing
+    const a = [], b = [];
+    for (let t = 0; t < tris; t++) (mark.has(t) ? b : a).push(src[3 * t], src[3 * t + 1], src[3 * t + 2]);
+    const out = new src.constructor(a.length + b.length);
+    out.set(a, 0); out.set(b, a.length);
+    g.setIndex(new THREE.BufferAttribute(out, 1));
+    g.clearGroups(); g.addGroup(0, a.length, 0); g.addGroup(a.length, b.length, 1);
+    const pm = plaster.material.clone();
+    pm.userData = { ...pm.userData, rankBias: -1 };                    // below the real plaster wherever the two overlap
+    stone.material = [stone.material, pm];
+  }
+
+  /**
+   * Depth rank per material. Many map meshes lie EXACTLY on top of each other (skirting on plaster, doors / beams / paint bands on
+   * walls, crate straps on planks ...): with equal depth the winner flickers. A polygon offset per rank makes the same one win
+   * everywhere: dark filler < ground < plaster < stone / trim / paint < beams / doors / shutters < straps / signs / trim metal.
+   * The offsets are small (a few depth units, millimetres) and stay below the bullet-hole / impact decals (Decals.js, Impacts.js).
+   */
+  _depthRank(m) {
+    const n = m.name || '';
+    let r = 3;
+    if (/dark_interior/.test(n)) r = 0;
+    else if (/ground_|bg_plaster|hills/.test(n)) r = 1;
+    else if (/wall_(plaster|worn)/.test(n)) r = 2;
+    else if (/stone_base|trim_|paint_|crate_planks|pallet/.test(n)) r = 3;
+    else if (/wood_beam|door_|iron_sheet|shutter|metal_white|fabric|car_paint/.test(n)) r = 4;
+    else if (/crate_iron|sign_|car_chrome|car_tail|car_rust|rubber|barrel|glass|wire/.test(n)) r = 5;
+    return r + (m.userData?.rankBias || 0);
+  }
+
   _tuneMaterial(m, maxAniso) {
     if (!m) return;
+    const rank = this._depthRank(m);
+    if (rank > 0) { m.polygonOffset = true; m.polygonOffsetFactor = -rank; m.polygonOffsetUnits = -2 * rank; }
     m.envMapIntensity = 0.6;
     if (Array.isArray(m.userData?.tint)) m.color.setRGB(...m.userData.tint);
     // Dust2 floors are sun-baked, not grey concrete: nudge the asphalt/cobble/pavement albedo toward a grey-tan. Was (1.12, 1.02, 0.84),

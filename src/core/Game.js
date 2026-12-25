@@ -101,6 +101,7 @@ export class Game {
     this.sky = new DesertSky(this.scene, this.renderer);
     this.audio = new Audio(this);
     const audioLoad = this.audio.load();                     // decode the sound bank while the map streams in
+    BotManager.prefetch();                                   // the agent models download while the map streams in (BotManager.load() finds them cached)
     this.map = await new MapLoader(this.scene, this.renderer).load(onProgress);
     const texUpload = this._uploadTextures(this.map.root);   // ~690 MB of map textures go to the GPU in slices while the rest of the assets stream in
     this.dust = new Dust(this.scene, this.sky, this.camera);

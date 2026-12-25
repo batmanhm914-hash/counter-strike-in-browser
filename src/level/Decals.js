@@ -46,9 +46,9 @@ export class Decals {
       let m;
       if (sheet !== 'grime') {
         // pigment (paper / paint): lit like the wall, real alpha from white keying
-        m = new THREE.MeshStandardMaterial({ map: T[sheet], transparent: true, opacity: alpha, roughness: 0.85, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, alphaTest: 0.02 });
+        m = new THREE.MeshStandardMaterial({ map: T[sheet], transparent: true, opacity: alpha, roughness: 0.85, metalness: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16, alphaTest: 0.02 });
       } else {
-        m = new THREE.MeshBasicMaterial({ map: T[sheet], blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, toneMapped: false });
+        m = new THREE.MeshBasicMaterial({ map: T[sheet], blending: THREE.MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -8, polygonOffsetUnits: -16, toneMapped: false });
         // fade multiply toward white: color = mix(1, tex, alpha)  -> tex*alpha + (1-alpha)
         m.onBeforeCompile = (s) => {
           s.uniforms.uAlpha = { value: alpha };

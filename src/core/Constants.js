@@ -34,8 +34,8 @@ export const SUN = {
   HEMI_INTENSITY: 0.50,     // sun:fill ~8:1 (sun 5.6) => hard contrast; before: 3.3 vs 0.5 => everything mid-tone
   ENV_INTENSITY: 0.40,
   FOG_COLOR: 0xe4d6bc,      // legacy/unused: the fog colour is derived from the sky dome's horizon (Sky.fogColor), cooled slightly so far hills read as a pale silhouette
-  FOG_DENSITY: 0.0105,      // FogExp2: 9 % at 30 m, 34 % at 60 m, 67 % at 100 m, 92 % at 150 m => far rooftops lift toward the haze (aerial perspective). Was 0.0062 with a fog colour ≈ the plaster albedo: invisible
-  FOG_DESAT: 0.5,           // grade: extra depth-driven desaturation reached at ~150 m (PostFX), on top of the fog's own colour pull; the sky is excluded
+  FOG_DENSITY: 0.0010,      // FogExp2: 9 % at 30 m, 34 % at 60 m, 67 % at 100 m, 92 % at 150 m => far rooftops lift toward the haze (aerial perspective). Was 0.0062 with a fog colour ≈ the plaster albedo: invisible
+  FOG_DESAT: 0.0,           // grade: extra depth-driven desaturation reached at ~150 m (PostFX), on top of the fog's own colour pull; the sky is excluded
 
 };
 

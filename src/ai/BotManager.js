@@ -130,18 +130,43 @@ export class BotManager {
     bus.on(Events.BOMB_PLANTED, () => { if (this.team !== 'ct') return; for (const b of this.bots) if (b.alive && !['engage', 'retreat', 'dead'].includes(b.state)) b._enter('defuse'); });
   }
 
+  /** The files load() needs. */
+  static FILES = ['characters/t-phoenix.glb', 'characters/ct-sas.glb', 'characters/cs2-anims.json', 'ak47.glb', 'awp.glb', 'knife.glb'];
+
+  /**
+   * Start downloading the agent models now, while the 19 MB map is still streaming and parsing (the constructor needs the map, the
+   * downloads do not). The bytes land in the browser's HTTP cache; load() then finds them there (a revalidation at most).
+   */
+  static prefetch() {
+    return Promise.allSettled(BotManager.FILES.map((f) => fetch(asset(`models/${f}`)).then((r) => r.blob())));
+  }
+
   async load() {
     const loader = new GLTFLoader();
+    const url = (f) => asset(`models/${f}`);
 
-    for (const [key, file] of [
-      ['phoenix', 'characters/t-phoenix.glb'],
-      ['sas', 'characters/ct-sas.glb'],
-    ]) {
-      const g = await loader.loadAsync(asset(`models/${file}`));
+    // everything at once (it used to be one file after the other); each file is processed below exactly as before
+    const charJobs = [['phoenix', 'characters/t-phoenix.glb'], ['sas', 'characters/ct-sas.glb']]
+      .map(([key, file]) => loader.loadAsync(url(file)).then((g) => ({ key, g })));
+    const animJob = fetch(url('characters/cs2-anims.json'))
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .catch((err) => { console.warn('[BotManager] CS2 animation clips not loaded:', err); return null; });
+    const gunJobs = ['ak47', 'awp', 'knife'].map((id) => loader.loadAsync(url(`${id}.glb`))
+      .then((g) => ({ id, g }))
+      .catch((err) => { if (id === 'ak47') throw err; console.warn('[BotManager] world model missing for', id, err); return null; }));
+    const [chars, animJson, guns] = await Promise.all([Promise.all(charJobs), animJob, Promise.all(gunJobs)]);
+
+    // full anisotropic filtering on the agents' textures: without it they smear into grey mush at a distance / at a slant
+    // (the glTF default is 1; the map's textures already get the maximum, MapLoader)
+    const aniso = this.game.renderer?.capabilities?.getMaxAnisotropy?.() ?? 8;
+    for (const { key, g } of chars) {
       g.scene.traverse((o) => {
         if (o.isMesh) {
           o.castShadow = true;
           o.receiveShadow = true;
+          for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
+            for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) if (m?.[k]) m[k].anisotropy = aniso;
+          }
         }
       });
       g.scene.userData.clips = g.animations;
@@ -151,29 +176,21 @@ export class BotManager {
     // The CS2 agent GLBs carry no animation clips. Idle / Walk / Run come from the Mixamo Soldier clips, retargeted onto the
     // CS2 skeleton at build time (tools/bake_cs2_anims.mjs -> public/models/characters/cs2-anims.json). Without the file the
     // bots still work, they just stand in the bind pose.
-    try {
-      const res = await fetch(asset('models/characters/cs2-anims.json'));
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const clips = (await res.json()).map((c) => THREE.AnimationClip.parse(c));
+    if (animJson) {
+      const clips = animJson.map((c) => THREE.AnimationClip.parse(c));
       for (const key of Object.keys(this.templates)) this.templates[key].userData.clips = clips;
-    } catch (err) {
-      console.warn('[BotManager] CS2 animation clips not loaded:', err);
     }
 
-    const ak = await loader.loadAsync(asset('models/ak47.glb'));                        // bot rifle = first-person AK without the hands/arms
-    for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) ak.scene.getObjectByName(n)?.removeFromParent();
-    dressWorldGun(ak.scene);
-    this.rifle = ak.scene;
-    // world copies of the other weapons (online players are shown with whatever they carry; hands / arms removed like the rifle's)
-    this.guns = { ak47: ak.scene };
-    for (const id of ['awp', 'knife']) {
-      try {
-        const g = await loader.loadAsync(asset(`models/${id}.glb`));
-        for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) g.scene.getObjectByName(n)?.removeFromParent();
-        dressWorldGun(g.scene);
-        this.guns[id] = g.scene;
-      } catch (err) { console.warn('[BotManager] world model missing for', id, err); }
+    // world copies of the weapons: the bot rifle = the first-person AK without hands / arms; online players are shown with whatever
+    // they carry (AK / AWP / knife), hands and arms removed the same way
+    this.guns = {};
+    for (const gun of guns) {
+      if (!gun) continue;
+      for (const n of ['HandR', 'ArmR', 'HandL', 'ArmL']) gun.g.scene.getObjectByName(n)?.removeFromParent();
+      dressWorldGun(gun.g.scene);
+      this.guns[gun.id] = gun.g.scene;
     }
+    this.rifle = this.guns.ak47;
     // every material set the game can ever use, built once here (T and CT kit for each slot): a side switch between rounds
     // then swaps materials that already exist, and the CT recolour is a uniform on the same program (Cloth.js), so nothing
     // compiles mid-round whichever side the first round -- the one Game._warmShaders sees -- happens to be
