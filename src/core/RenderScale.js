@@ -30,14 +30,33 @@ export class RenderScale {
 
   /** Call at the very start of the frame (before any GL work). */
   begin() {
-    if (!this.ext || this._active || this.override !== null) return;
+    if (!this.ext || this._active || this.override !== null || this._boost != null) return;
     const gl = this.gl, q = this._free.pop() || gl.createQuery();
     gl.beginQuery(this.ext.TIME_ELAPSED_EXT, q); this._active = q;
+  }
+
+  /**
+   * Temporary higher resolution (the sniper scope magnifies the image 3-4x, so every pixel counts). `v` = the ratio to use while
+   * boosted (never below the current level), `null` releases it. The adaptive logic sleeps while boosted (a boosted frame is
+   * slow by design and must not push the normal level down). A pinned `?scale=` is respected: no boost.
+   */
+  setBoost(v) {
+    if (this.override !== null) return;
+    const next = v == null ? null : Math.max(v, this.current);
+    if (next === (this._boost ?? null)) return;
+    this._boost = next;
+    this._applyRatio(next ?? this.current);
+    const w = this._win; w.sum = 0; w.n = 0; w.t = 0; w.minD = Infinity; this._goodT = 0;
+    this._lastChange = this._time;                         // and no normal-level change for a while after it either
   }
 
   /** Call after the last draw of the frame; `dt` is the rAF delta in seconds. */
   end(dt) {
     if (this.override !== null) return;
+    if (this._boost != null) {                              // boosted: no measuring; close the open timer query so its result is not one huge sample
+      if (this._active) { this.gl.endQuery(this.ext.TIME_ELAPSED_EXT); this._free.push(this._active); this._active = null; }
+      this._time += dt; return;
+    }
     const gl = this.gl, ext = this.ext;
     let sample = null;
     if (ext) {
@@ -84,8 +103,13 @@ export class RenderScale {
 
   _apply(v, initial = false) {
     this.current = v;
+    this._applyRatio(v, !initial);
+  }
+
+  /** Put a ratio on the renderer WITHOUT touching the adaptive level (`current`): used by the temporary boost. */
+  _applyRatio(v, notify = true) {
     this.renderer.setPixelRatio(v);
-    if (!initial) this.onChange?.(v);
+    if (notify) this.onChange?.(v);
   }
 
   /** `?scale=1.25` style override parsed from the URL (null when absent/invalid). */

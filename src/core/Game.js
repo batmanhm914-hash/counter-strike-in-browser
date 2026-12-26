@@ -256,10 +256,21 @@ export class Game {
     return dirty;
   }
 
+  /**
+   * Sniper scope: resolution up while zoomed in. Hysteresis, because every change reallocates the render targets (a hitch):
+   * boost after 0.3 s of continuous scoping (a flick in and out costs nothing), release 1 s after leaving the scope.
+   */
+  _scopeBoost(dt) {
+    const w = this.weapons, scoped = !!(w?.scope && w.def?.scoped);
+    if (scoped) { this._scopedFor = (this._scopedFor || 0) + dt; this._unscopedFor = 0; if (this._scopedFor > 0.3) this.scale.setBoost(RENDER.SCOPE_PIXEL_RATIO); }
+    else { this._unscopedFor = (this._unscopedFor || 0) + dt; this._scopedFor = 0; if (this._unscopedFor > 1.0) this.scale.setBoost(null); }
+  }
+
   _frame() {
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.1);
     this.scale.begin();
+    this._scopeBoost(dt);
     this.time += dt;
     if (this.mode === 'fly') {
       this.fly.enabled = true; this.player.enabled = false; this.fly.update(dt);

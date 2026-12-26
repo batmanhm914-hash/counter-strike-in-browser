@@ -12,6 +12,7 @@ export const RENDER = {
   // starts at START, steps down one level when the GPU frame > 13 ms, up one when < 9 ms for 3 s. ?scale=1.5 pins it.
   // Headless 1080p GPU frame: 6.2 ms @1.0, 7.2 @1.25, 9.0 @1.4, 10.3-16.8 @1.5 (bimodal) => capped at 1.4
   MAX_PIXEL_RATIO: 1.4,
+  SCOPE_PIXEL_RATIO: 2.0,    // render scale while zoomed in with the sniper scope (it magnifies the image, so every pixel counts); released after un-scoping
   START_PIXEL_RATIO: 1.25,
   MIN_PIXEL_RATIO: 1.0,
   SHADOW_MAP: 4096,
